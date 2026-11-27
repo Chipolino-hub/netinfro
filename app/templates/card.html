@@ -1,9 +1,27 @@
-{% extends 'base.html' %}{% from 'shared.html' import table,pager with context %}{% block body %}
-<p class="crumb"><a href="{{url_for('web.listing',section=section)}}">{{s.title}}</a> / № {{row.id}}</p><header><h1>{{title}}</h1></header>
-<nav class="tabs"><a class="{{'selected' if tab=='main'}}" href="{{url_for('web.card',section=section,ident=row.id)}}">Карточка</a>{% for k in tabs %}<a class="{{'selected' if tab==k}}" href="{{url_for('web.card',section=section,ident=row.id,tab=k)}}">{{screens[k].title if k in screens else 'История'}}</a>{% endfor %}</nav>
-{% if tab=='main' %}<dl class="facts">{% for k,v in row.items() if k in labels and k not in ('id','device_type_id','model_id','location_id','responsible_user_id','assigned_to','subnet_id','interface_id','port_a','port_b','manufacturer_id','performed_by') %}<div><dt>{{labels[k]}}</dt><dd>{% if k in ('device_id','request_id') and v %}<a href="{{url_for('web.card',section='devices' if k=='device_id' else 'requests',ident=v)}}">№ {{v}}</a>{% else %}{{v|display}}{% endif %}</dd></div>{% endfor %}</dl>
-<div class="buttons">{% for name in s.actions.split() if allowed(name,row) %}<a class="button secondary" href="{{url_for('web.action',name=name,ident=row.id)}}">{{actions[name][0]}}</a>{% endfor %}</div>
-{% else %}
-{% if tab in ('interfaces','requests','plans') and allowed(screens[tab].create) %}<a class="button" href="{{url_for('web.action',name=screens[tab].create,device_id=row.id)}}">{{actions[screens[tab].create][0]}}</a>{% endif %}
-{% if tab=='works' and row.status=='in_progress' and allowed('add_work_log') and (g.user.role_code=='admin' or row.assigned_to==g.user.id) %}<a class="button" href="{{url_for('web.action',name='add_work_log',request_id=row.id)}}">Записать работу</a>{% endif %}
+{% extends 'base.html' %}{% from 'shared.html' import table,pager with context %}
+{% macro object_link(key,label) -%}
+{% if related.get(key) %}{% set dest,item,text=related[key] %}{% if dest not in admin or g.user.role_code=='admin' %}<a href="{{url_for('web.card',section=dest,ident=item)}}">{{text}}</a>{% else %}{{text}}{% endif %}{% else %}{{label|display}}{% endif %}
+{%- endmacro %}
+{% block body %}
+<p class="crumb"><a href="{{url_for('web.home')}}">Обзор</a> / <a href="{{url_for('web.listing',section=section)}}">{{s.title}}</a></p>
+<header class="identity"><div>{% if section=='devices' %}<p class="asset-tag">{{row.inventory_number}}</p>{% elif section=='requests' %}<p class="asset-tag">Заявка № {{row.id}}</p>{% endif %}<h1>{{title}}</h1></div>
+<div class="badges">{% for k in ('lifecycle_status','technical_condition','status','priority') if k in row %}<span class="badge {{row[k]}}">{{row[k]|display}}</span>{% endfor %}</div></header>
+{% if section in ('devices','requests') %}
+<dl class="summary-strip">{% for key,caption in ([('model_id','Модель'),('location_id','Размещение'),('responsible_user_id','Ответственный')] if section=='devices' else [('device_id','Устройство'),('assigned_to','Исполнитель'),('due_at','Срок исполнения')]) %}<div><dt>{{caption}}</dt><dd>{{object_link(key,row[key])}}</dd></div>{% endfor %}</dl>
+{% endif %}
+{% if tabs %}<nav class="tabs" aria-label="Разделы карточки"><a class="{{'selected' if tab=='main'}}" href="{{url_for('web.card',section=section,ident=row.id)}}">Карточка</a>{% for k in tabs %}<a class="{{'selected' if tab==k}}" href="{{url_for('web.card',section=section,ident=row.id,tab=k)}}">{{screens[k].title if k in screens else 'История'}}</a>{% endfor %}</nav>{% endif %}
+{% if section=='devices' and tab in ('interfaces','main') %}{% include 'port_panel.html' %}{% endif %}
+{% if tab=='main' %}
+{% if section=='requests' %}<section class="panel"><h2>Описание заявки</h2><p>{{row.description}}</p>{% if row.resolution %}<h3>Решение</h3><p>{{row.resolution}}</p>{% endif %}</section>{% endif %}
+<div class="buttons">
+{% if section=='interfaces' and row.is_free and allowed('connect_ports') %}<a class="button" href="{{url_for('web.action',name='connect_ports',device_a=row.device_id,port_a=row.id)}}">Соединить порты</a>{% endif %}
+{% if section=='requests' and row.status=='in_progress' and allowed('pause_request',row) %}<a class="button" href="{{url_for('web.action',name='add_work_log',request_id=row.id)}}">Записать работу</a>{% endif %}
+{% for name in s.actions.split() if allowed(name,row) %}<a class="button secondary" href="{{url_for('web.action',name=name,ident=row.id)}}">{{actions[name][0]}}</a>{% endfor %}</div>
+<section class="panel"><h2>Сведения</h2><dl class="facts">
+{% for k,v in row.items() if k in detail_fields and v is not none %}<div><dt>{{labels.get(k,k)}}</dt><dd>{{object_link(k,v)}}</dd></div>{% endfor %}
+</dl></section>
+{% elif tab!='interfaces' %}
+{% if tab in ('requests','plans') and allowed(screens[tab].create) %}<a class="button" href="{{url_for('web.action',name=screens[tab].create,device_id=row.id)}}">{{actions[screens[tab].create][0]}}</a>{% endif %}
+{% if tab=='connections' and allowed('connect_ports') %}<a class="button" href="{{url_for('web.action',name='connect_ports',device_a=row.id)}}">Соединить порты</a>{% endif %}
+{% if tab=='works' and row.status=='in_progress' and allowed('pause_request',row) %}<a class="button" href="{{url_for('web.action',name='add_work_log',request_id=row.id)}}">Записать работу</a>{% endif %}
 {{table(columns,data,tab)}}{{pager(page,more)}}{% endif %}{% endblock %}

@@ -1,0 +1,7 @@
+<section class="panel"><div class="section-line"><h2>Физические порты</h2>{% if allowed('add_interface') and row.lifecycle_status!='retired' %}<a href="{{url_for('web.action',name='add_interface',device_id=row.id)}}">Добавить интерфейс</a>{% endif %}</div>
+<div class="port-grid">{% for p in interfaces if p.kind=='physical' %}<article class="port {{'connected' if p.link_id else 'archived' if p.is_archived else 'free'}}">
+<div class="port-head"><span class="socket" aria-hidden="true"></span><a href="{{url_for('web.card',section='interfaces',ident=p.id)}}">{{p.name}}</a></div>
+<strong>{{'Архивирован' if p.is_archived else 'Подключён' if p.link_id else 'Свободен'}}</strong>
+{% if p.link_id %}<a href="{{url_for('web.card',section='devices',ident=p.peer_device)}}">{{p.peer}}</a><a href="{{url_for('web.card',section='connections',ident=p.link_id)}}">Соединение →</a>
+{% elif p.is_free and allowed('connect_ports') %}<a href="{{url_for('web.action',name='connect_ports',device_a=row.id,port_a=p.id)}}">Подключить →</a>{% endif %}</article>{% else %}<p class="empty">Физические порты ещё не добавлены.</p>{% endfor %}</div></section>
+{% if tab=='interfaces' %}<section class="panel"><h2>Логические интерфейсы</h2>{{table(['name','mac_address','is_archived'],interfaces|selectattr('kind','equalto','logical'),'interfaces')}}</section>{% endif %}

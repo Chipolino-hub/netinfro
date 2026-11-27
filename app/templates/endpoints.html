@@ -1,0 +1,11 @@
+<div class="endpoints">
+{% for side,caption in [('a','Первый конец'),('b','Второй конец')] %}
+<fieldset><legend>{{caption}}</legend>
+<label>Устройство<select name="device_{{side}}" required></select></label>
+<label>Физический порт<select name="port_{{side}}" required></select></label>
+</fieldset>{% endfor %}
+</div>
+<p class="preview" aria-live="polite" id="connection-preview"></p>
+<script type="application/json" id="port-data">{{available_ports|tojson}}</script>
+<script type="application/json" id="port-selection">{{selection|tojson}}</script>
+<script defer src="{{url_for('static',filename='ports.js')}}"></script>

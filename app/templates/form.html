@@ -1,5 +1,7 @@
 {% extends 'base.html' %}{% block body %}<p class="crumb"><a href="{{url_for('web.listing',section=section)}}">{{screens[section].title}}</a>{% if row %} / № {{row.id}}{% endif %}</p><h1>{{title}}</h1>
-<form class="editor" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="expected_version" value="{{row.get('row_version','')}}"><input type="hidden" name="submission_key" value="{{submission}}">
+{% if error %}<p class="notice error" role="alert">{{error}} <a href="{{request.path}}">Обновить форму</a></p>{% endif %}
+<form class="editor" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="expected_version" value="{{expected}}"><input type="hidden" name="submission_key" value="{{submission}}">
+{% if name=='connect_ports' %}{% include 'endpoints.html' %}{% endif %}
 {% for k,value,options,required in controls %}<label>{{labels[k]}}{% if not required %}<small>необязательно</small>{% endif %}
 {% if options is not none %}<select name="{{k}}" {{'required' if required}}>{% if not required or not options %}<option value="">—</option>{% endif %}{% for v,label in options %}<option value="{{v}}" {{'selected' if value|string==v|string}}>{{label|display}}</option>{% endfor %}</select>
 {% elif k in ('description','comment','resolution','result','reason') %}<textarea name="{{k}}" rows="3" {{'required' if required}}>{{value}}</textarea>

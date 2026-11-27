@@ -9,6 +9,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from app.config import timezone
 from app.queries.catalog import ACTIONS, ADMIN_SCREENS, ENUMS, LABELS, LOOKUPS, SCREENS
 from app.queries.reports import REPORTS, period
+from app.queries.details import references
 from app.services.database import change, rows
 
 bp = Blueprint("web", __name__)
@@ -126,8 +127,13 @@ def listing(section):
     filters, params, fields = [], [], {}
     search = request.args.get("q","").strip()
     if search:
-        filters.append("("+" OR ".join(f"{k} ILIKE %s" for k in s.search.split())+")")
+        terms = [f"{k} ILIKE %s" for k in s.search.split()]
+        if section=="addresses":
+            terms += ["host(address) LIKE %s","network::text ILIKE %s"]
+        filters.append("("+" OR ".join(terms)+")")
         params.extend(["%"+search+"%"]*len(s.search.split()))
+        if section=="addresses":
+            params.extend([search+"%","%"+search+"%"])
     for key, condition in FILTERS.get(section,{}).items():
         fields[key] = choices(key)
         if key=="lifecycle_status":
@@ -165,8 +171,23 @@ def card(section,ident):
         data = rows(f"SELECT * FROM report.{view} WHERE {condition} ORDER BY id DESC LIMIT %s OFFSET %s",
                     (ident,PAGE+1,(page-1)*PAGE))
         columns = SCREENS[tab].columns.split() if tab in SCREENS else ["occurred_at","actor","entity_type","action","changes","comment"]
+    interfaces = []
+    if section=="devices" and tab in ("main","interfaces"):
+        interfaces = rows("""SELECT i.*,c.id AS link_id,
+            CASE WHEN c.port_a=i.id THEN c.endpoint_b ELSE c.endpoint_a END AS peer,
+            CASE WHEN c.port_a=i.id THEN c.device_b ELSE c.device_a END AS peer_device
+            FROM report.v_interfaces i LEFT JOIN report.v_active_connections c ON i.id IN (c.port_a,c.port_b)
+            WHERE i.device_id=%s ORDER BY i.name,i.id""",(ident,))
     title = row.get("title") or row.get("name") or row.get("work_type") or row.get("port_name") or SCREENS[section].title
-    return render_template("card.html", title=title, section=section,row=row,s=SCREENS[section], tabs=TABS.get(section,{}),tab=tab,
+    related = references(row)
+    details = set(LABELS).difference({"id","row_version","submission_key","device_a","device_b","endpoint_a","endpoint_b",
+        "assignee","responsible","performer","manufacturer","device_type","location","model","subnet","assigned_to"})
+    details.update(related)
+    if section=="devices":
+        details -= {"name","inventory_number","model_id","location_id","responsible_user_id","lifecycle_status","technical_condition"}
+    elif section=="requests":
+        details -= {"title","status","priority","description","resolution","due_at","assigned_to","device_id","inventory_number"}
+    return render_template("card.html",related=related,detail_fields=details, title=title, section=section,row=row,s=SCREENS[section], tabs=TABS.get(section,{}),tab=tab,interfaces=interfaces,
                            data=data[:PAGE],columns=columns,page=page,more=len(data)>PAGE)
 
 
@@ -210,24 +231,46 @@ def action(name,ident):
                 abort(400,"Перечитайте форму записи работы.")
         if name=="create_request":
             payload["submission_key"] = request.form.get("submission_key")
+        if name=="connect_ports":
+            for side in ("a","b"):
+                if not rows("SELECT id FROM report.v_interfaces WHERE id=%s AND device_id=%s AND is_free",
+                            (payload["port_"+side],request.form.get("device_"+side))):
+                    return action_form(name,row,"Выбранный порт уже занят или недоступен. Выберите свободный порт."),409
         result = change(name,g.user["id"],payload,ident)
         flash("Изменения сохранены.")
         if name in ("disconnect_link","release_ip"):
             return redirect(url_for("web.listing",section=section))
         return redirect(url_for("web.card",section="requests" if name=="start_maintenance_task" else section,ident=result))
+    return action_form(name,row)
+
+
+def action_form(name,row,error=None):
+    section = ACTION_SCREEN[name]
+    fields = ACTIONS[name][1].split()
+    submitted = request.form if request.method=="POST" else request.args
+    available_ports = []
+    selection = {}
+    if name=="connect_ports":
+        available_ports = rows("""SELECT i.id,i.name,i.device_id,d.inventory_number||' · '||d.name AS device
+            FROM report.v_interfaces i JOIN report.v_device_inventory d ON d.id=i.device_id
+            WHERE i.is_free ORDER BY d.inventory_number,i.name""")
+        selection = {key:submitted.get(key,"") for key in ("device_a","port_a","device_b","port_b")}
+        fields = [field for field in fields if field not in ("port_a","port_b")]
     controls = []
     for field in fields:
         key = field.rstrip("?")
-        value = row.get(key,request.args.get(key,""))
+        value = submitted.get(key,row.get(key,"")) if key!="password" else ""
         options = choices(key,name) if key in ENUMS or key in LOOKUPS else None
-        if key=="request_id" and value and options:
+        if key=="request_id" and value and options and ":" not in str(value):
             value = next((v for v,_ in options if str(v).split(":")[0]==str(value)), "")
         if isinstance(value, bool):
             value = str(value).lower()
         if isinstance(value,datetime):
             value = value.astimezone(timezone()).strftime("%Y-%m-%dT%H:%M")
         controls.append((key,value if value is not None else "",options,not field.endswith("?")))
-    return render_template("form.html",title=ACTIONS[name][0],section=section,row=row,controls=controls,submission=str(uuid4()),name=name)
+    return render_template("form.html",title=ACTIONS[name][0],section=section,row=row,controls=controls,submission=submitted.get("submission_key") or str(uuid4()),name=name,
+                           expected=submitted.get("expected_version",row.get("row_version","")),error=error,
+                           available_ports=available_ports,selection=selection)
 
 
 @bp.get("/reports")

@@ -16,7 +16,7 @@ def create_app(config=None):
                             SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                             SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE")=="1", MAX_CONTENT_LENGTH=512*1024)
     app.config.update(config or {})
-    from .routes.web import bp, allowed
+    from .routes.web import bp, allowed, action_form, record, ACTION_SCREEN
     app.register_blueprint(bp)
 
     @app.before_request
@@ -66,11 +66,22 @@ def create_app(config=None):
         status = 403 if state=="42501" else 409 if message else 503
         if not message:
             app.logger.error("Ошибка PostgreSQL, SQLSTATE %s", state or "соединение")
+        if request.endpoint=="web.action" and request.method=="POST" and status==409:
+            name=request.view_args["name"]
+            ident=request.view_args.get("ident")
+            if name=="connect_ports" and state=="23505":
+                message="Порт уже занят. Список свободных портов обновлён."
+            return action_form(name,record(ACTION_SCREEN[name],ident) if ident else {},message),status
         return render_template("error.html", title="Операция не выполнена", message=message or "Ошибка обращения к базе данных."), status
 
     from werkzeug.exceptions import HTTPException
     @app.errorhandler(HTTPException)
     def http_error(exc):
         message = exc.description if not exc.description.isascii() else {403:"Недостаточно прав.",404:"Страница не найдена."}.get(exc.code,"Некорректный запрос.")
+        if exc.code==400 and request.endpoint=="web.action" and g.user and request.form.get("csrf")==session.get("csrf"):
+            name=request.view_args["name"]
+            ident=request.view_args.get("ident")
+            if name in ACTION_SCREEN and allowed(name):
+                return action_form(name,record(ACTION_SCREEN[name],ident) if ident else {},message),400
         return render_template("error.html", title="Операция не выполнена", message=message), exc.code
     return app
