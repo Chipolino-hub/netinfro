@@ -227,6 +227,25 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.post("/action/create_request").status_code,400)
         self.assertEqual(self.client.get("/list/users").status_code,403)
 
+    def test_address_filter_pagination(self):
+        from unittest.mock import patch
+        from html import unescape
+        import re
+        self.login("admin","ADMIN")
+        with connection() as conn:
+            subnet = one(conn,"SELECT id FROM report.v_subnets WHERE network='10.42.0.0/24'::cidr")
+        with patch("app.routes.web.PAGE",1):
+            first = self.client.get("/list/addresses",query_string={"q":"10.42.0.","subnet_id":subnet})
+            self.assertEqual(first.status_code,200)
+            match = re.search(r'href="([^"]+)">Далее',first.get_data(as_text=True))
+            self.assertIsNotNone(match)
+            next_url = unescape(match.group(1))
+            self.assertIn("q=10.42.0.",next_url)
+            self.assertIn(f"subnet_id={subnet}",next_url)
+            second = self.client.get(next_url)
+            self.assertEqual(second.status_code,200)
+            self.assertIn("Страница 2",second.get_data(as_text=True))
+
     def test_screens_forms_reports(self):
         self.login("admin","ADMIN")
         self.assertEqual(self.client.get("/").status_code,200)

@@ -36,6 +36,13 @@ async function test() {
     await page.getByLabel("Пароль").fill(process.env.DEMO_ADMIN_PASSWORD);
     await page.getByRole("button",{name:"Войти"}).click();
     await page.getByRole("heading",{name:"Обзор инфраструктуры"}).waitFor();
+    async function capture(name) {
+      if (!process.env.NETINFRA_SCREENSHOTS) return;
+      const dir = path.resolve(process.env.NETINFRA_SCREENSHOTS);
+      require("node:fs").mkdirSync(dir,{recursive:true});
+      await page.screenshot({path:path.join(dir,name+".png"),fullPage:true});
+    }
+    await capture("overview");
     const link = (name) => page.getByRole("link",{name,exact:true}).first().click();
     async function submit(name) {
       await page.getByRole("button",{name,exact:true}).click();
@@ -49,7 +56,7 @@ async function test() {
     const inventory = "WEB-"+tag;
     await link("Добавить устройство");
     await input("inventory_number").fill(inventory);
-    await input("name").fill("Устройство "+tag);
+    await input("name").fill("Резервный коммутатор лабораторного корпуса "+tag);
     const device = await submit("Добавить устройство");
     const deviceUrl = page.url();
     await link("Интерфейсы");
@@ -60,17 +67,25 @@ async function test() {
     await link("Добавить устройство");
     await input("inventory_number").fill(inventory+"-B");
     await input("name").fill("Второй узел "+tag);
-    await submit("Добавить устройство");
+    const secondDevice = await submit("Добавить устройство");
     await link("Интерфейсы");
     await link("Добавить интерфейс");
     await input("name").fill("eth0");
     const peer = await submit("Добавить интерфейс");
-    await link("Сеть");
+    await page.goto(url+"/card/interfaces/"+iface);
     await link("Соединить порты");
-    await input("port_a").selectOption(String(iface));
+    assert.equal(await input("device_a").inputValue(),String(device));
+    assert.equal(await input("port_a").inputValue(),String(iface));
+    assert.equal(await input("device_b").locator('option[value="'+device+'"]').count(),0);
+    await input("device_b").selectOption(String(secondDevice));
     await input("port_b").selectOption(String(peer));
     await input("medium").fill("Витая пара");
+    await capture("connection");
+    const stale = await page.locator("form.editor").evaluate(f=>Object.fromEntries(new FormData(f)));
     await submit("Соединить порты");
+    const conflict = await page.request.post(url+"/action/connect_ports",{form:stale});
+    assert.equal(conflict.status(),409);
+    assert.ok((await conflict.text()).includes("Витая пара"));
     await link("Сеть");
     await link("Подсети");
     await link("Добавить подсеть");
@@ -87,7 +102,20 @@ async function test() {
     await input("interface_id").selectOption(String(iface));
     await input("address").fill(base+(host+1));
     await submit("Назначить адрес");
-    await page.goto(deviceUrl);
+    await page.goto(url+"/list/addresses?q="+encodeURIComponent(base+(host+1))+"&subnet_id="+net);
+    assert.equal(await page.locator("tbody tr").count(),1);
+    assert.ok((await page.locator("tbody").innerText()).includes(inventory));
+    await page.goto(url+"/list/addresses?q="+encodeURIComponent(base)+"&subnet_id="+net);
+    assert.ok((await page.locator("tbody").innerText()).includes(inventory));
+    await page.goto(url+"/list/devices?q="+inventory);
+    await link(inventory);
+    assert.equal(page.url(),deviceUrl);
+    assert.ok((await page.locator(".port-grid").innerText()).includes("Подключён"));
+    await capture("device");
+    await page.setViewportSize({width:375,height:812});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await capture("mobile");
+    await page.setViewportSize({width:1366,height:900});
     await page.locator(".tabs").getByRole("link",{name:"Заявки"}).click();
     await link("Создать заявку");
     await input("title").fill("Осмотр "+tag);
@@ -105,6 +133,7 @@ async function test() {
     await input("result").fill("Исправно");
     await submit("Записать работу");
     await page.goto(requestUrl);
+    await capture("request");
     await link("Закрыть заявку");
     await input("resolution").fill("Проверка завершена");
     await submit("Закрыть заявку");
@@ -119,6 +148,18 @@ async function test() {
     const download = page.waitForEvent("download");
     await link("Скачать CSV");
     assert.equal((await download).suggestedFilename(),"netinfra-summary.csv");
+    await page.goto(url+"/list/devices?q=missing-"+tag);
+    assert.ok((await page.locator("tbody").innerText()).includes("Записей нет"));
+    for(const [login,key] of [["engineer","ENGINEER"],["observer","OBSERVER"]]){
+      await page.getByRole("button",{name:"Выйти"}).click();
+      await page.getByLabel("Логин").fill(login);
+      await page.getByLabel("Пароль").fill(process.env["DEMO_"+key+"_PASSWORD"]);
+      await page.getByRole("button",{name:"Войти"}).click();
+      await page.goto(deviceUrl);
+      assert.ok((await page.locator(".port-grid").innerText()).includes("Подключён"));
+      assert.equal(await page.getByRole("link",{name:"Добавить интерфейс"}).count(),login==="engineer"?1:0);
+      assert.equal((await page.goto(url+"/list/users")).status(),403);
+    }
     const verify = [
       "import sys,psycopg", "from app.config import database_config",
       "c=psycopg.connect(**database_config('runtime','netinfra_test'))",
