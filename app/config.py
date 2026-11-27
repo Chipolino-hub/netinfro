@@ -5,7 +5,9 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
-load_dotenv(ROOT / ".env")
+# The frozen client can use a local configuration next to its executable.
+env_path = os.getenv("NETINFRA_ENV_FILE")
+load_dotenv(Path(env_path) if env_path else ROOT / ".env")
 
 
 def database_config(role="runtime", database=None):

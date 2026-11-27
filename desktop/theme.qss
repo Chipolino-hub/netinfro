@@ -1,0 +1,46 @@
+/* Light work surfaces, dark application chrome and a lime action accent. */
+QWidget { color: #243b33; font-family: "Segoe UI"; font-size: 14px; }
+QMainWindow, QStackedWidget, QDialog { background: #edf0e9; }
+QFrame[role="header"] { background: #1b322a; }
+QFrame[role="navigation"] { background: #293f35; }
+QLabel[role="brand"] { color: #eaf2e1; font-size: 23px; font-weight: 700; }
+QFrame[role="panel"] QLabel[role="brand"] { color: #1b322a; }
+QLabel[role="identity"] { color: #eff3eb; font-weight: 600; }
+QLabel[role="heading"] { color: #172e26; font-size: 25px; font-weight: 700; }
+QLabel[role="section"] { color: #172e26; font-size: 16px; font-weight: 700; }
+QLabel[role="caption"] { color: #4d6358; font-weight: 600; }
+QLabel[role="soft"] { color: #52665b; }
+QLabel[role="identifier"], QLabel[role="pill"], QLabel[role="warning"] { padding: 3px 9px; border-radius: 4px; background: #dce9dd; font-size: 12px; font-weight: 600; }
+QLabel[role="identifier"] { background: #1f3f32; color: #eaf5e2; }
+QLabel[role="warning"] { background: #f2e4cd; color: #735024; }
+QFrame[role="panel"] { background: #fcfdf9; border: 1px solid #d7dfd3; border-radius: 9px; }
+QLineEdit, QComboBox, QTextEdit { background: #fcfdf9; border: 1px solid #aebdb0; border-radius: 5px; padding: 7px 9px; selection-background-color: #275c47; selection-color: white; }
+QLineEdit:focus, QComboBox:focus, QTextEdit:focus { border: 2px solid #39836a; padding: 6px 8px; }
+QComboBox:disabled { background: #e9eee6; color: #65766b; }
+QComboBox QAbstractItemView { background: #fcfdf9; selection-background-color: #275c47; selection-color: white; }
+QPushButton { color: #2b493b; background: #fcfdf9; border: 1px solid #b6c7b8; border-radius: 5px; padding: 7px 12px; font-weight: 600; }
+QPushButton:hover { background: #e1ecd9; }
+QPushButton:focus { border: 2px solid #39836a; padding: 6px 11px; }
+QPushButton:disabled { border-color: #d6ddd4; background: #edf0e9; color: #728176; }
+QPushButton[role="primary"] { background: #dcf0b4; border-color: #9fb579; color: #1b3829; }
+QPushButton[role="primary"]:hover { background: #d0e8a2; }
+QPushButton[role="primary"]:disabled { background: #edf0e9; color: #728176; border-color: #d6ddd4; }
+QPushButton[role="link"] { background: transparent; border-color: transparent; color: #17634b; text-align: left; padding: 1px 3px; }
+QPushButton[role="link"]:hover, QPushButton[role="link"]:focus { border: 1px solid #39836a; padding: 1px 3px; }
+QPushButton[role="nav"], QPushButton[role="headerButton"] { background: transparent; border: 1px solid transparent; color: #e1ecde; }
+QPushButton[role="nav"]:focus, QPushButton[role="headerButton"]:focus { border: 1px solid #baceaf; padding: 7px 12px; }
+QPushButton[role="nav"]:checked { background: #dcf0b4; color: #19342a; }
+QPushButton[role="nav"]:hover:!checked, QPushButton[role="headerButton"]:hover { background: #365449; }
+QPushButton[role="metric"], QPushButton[role="metricAlert"] { text-align: left; font-size: 15px; padding: 12px 15px; min-height: 55px; }
+QPushButton[role="metricAlert"] { color: #773b24; background: #f7ebdb; border-color: #dfc9a8; }
+QLabel[role="success"], QLabel[role="problem"] { padding: 7px 21px; font-weight: 600; background: #dcebd7; }
+QLabel[role="problem"], QLabel[role="error"] { color: #8d3b2a; }
+QLabel[role="problem"] { background: #f4e4d9; }
+QTableWidget { background: #fcfdf9; alternate-background-color: #f4f7f1; border: 1px solid #d2ddd0; border-radius: 5px; gridline-color: #e3eae0; selection-background-color: #cfe3d0; selection-color: #20372c; }
+QTableWidget::item { padding: 4px 7px; }
+QHeaderView::section { background: #e5ece2; color: #3e5649; border: 0; border-bottom: 1px solid #d2ddd0; padding: 6px 8px; font-weight: 600; }
+QTabWidget::pane { border: 1px solid #c8d5c9; border-radius: 5px; }
+QTabBar::tab { background: #e0e9df; padding: 8px 12px; border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { background: #fcfdf9; border-bottom-color: #307c62; font-weight: 600; }
+QScrollArea { background: transparent; }
+QSplitter::handle { background: #d3ded1; height: 5px; }

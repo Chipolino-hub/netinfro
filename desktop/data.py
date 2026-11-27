@@ -1,0 +1,241 @@
+import csv
+from datetime import date, datetime
+from uuid import uuid4
+
+import psycopg
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from app.config import database_config, timezone
+from app.queries.catalog import ACTIONS, CODES, ENUMS, LABELS, LOOKUPS, SCREENS
+from app.queries.details import history_fields, references
+from app.queries.reports import REPORTS
+from app.services.database import change, rows
+from app.services.permissions import ACTION_SCREEN, allowed_for
+
+
+class AccessError(ValueError):
+    pass
+
+
+RELATED = {
+    "devices": {
+        "interfaces": ("v_interfaces", "device_id=%s"),
+        "connections": ("v_active_connections", "%s IN (device_a,device_b)"),
+        "addresses": ("v_ip_assignments", "device_id=%s"),
+        "requests": ("v_request_list", "device_id=%s"),
+        "plans": ("v_maintenance_schedule", "device_id=%s"),
+        "history": ("v_device_history", "device_id=%s"),
+    },
+    "requests": {
+        "works": ("v_work", "request_id=%s"),
+        "history": ("v_request_history", "request_id=%s"),
+    },
+}
+
+ERRORS = {
+    "23505": "Значение уже используется.",
+    "23503": "Связанная запись отсутствует или используется другими записями.",
+    "23514": "Одно из значений выходит за допустимые пределы.",
+    "23502": "Заполните обязательные поля.",
+    "23P01": "Диапазон пересекается с существующей подсетью.",
+    "42501": "У текущей роли нет прав на эту операцию.",
+    "40001": "Данные недавно изменились. Обновите карточку.",
+    "40P01": "Данные недавно изменились. Обновите карточку.",
+}
+
+
+def error_text(exc, action=None):
+    if isinstance(exc, KeyError) and exc.args == ("RUNTIME_PASSWORD",):
+        return "В файле .env отсутствует RUNTIME_PASSWORD. Сначала настройте базу проекта."
+    if isinstance(exc, ValueError):
+        return str(exc)
+    if isinstance(exc, psycopg.Error):
+        if action == "connect_ports" and exc.sqlstate in {"23505", "40001"}:
+            return "Один из портов уже занят. Список свободных портов обновлён."
+        if exc.sqlstate == "P0001":
+            return exc.diag.message_primary
+        if (exc.sqlstate or "").startswith("22"):
+            return "Проверьте формат введённых данных."
+        if isinstance(exc, psycopg.OperationalError) and not exc.sqlstate:
+            return "Нет соединения с PostgreSQL. Проверьте, запущен ли контейнер базы в Docker Desktop."
+        return ERRORS.get(exc.sqlstate, "База данных не смогла выполнить операцию.")
+    return "Не удалось выполнить операцию."
+
+
+def display(value, field=None):
+    if value is None or value == "":
+        return "—"
+    if isinstance(value, bool):
+        return "Да" if value else "Нет"
+    if isinstance(value, datetime):
+        return value.astimezone(timezone()).strftime("%d.%m.%Y %H:%M")
+    if isinstance(value, date):
+        return value.strftime("%d.%m.%Y")
+    if field in {"status","role_code","request_type","priority","kind","lifecycle_status",
+                 "technical_condition","action","entity_type"}:
+        return CODES.get(str(value), str(value))
+    return str(value)
+
+
+class Inventory:
+    """Read and update the inventory through the application's PostgreSQL role."""
+
+    def __init__(self, database=None):
+        self.database = database
+        self.user = None
+
+    def read(self, sql, args=()):
+        return rows(sql, args, config=database_config(database=self.database))
+
+    def login(self, username, password):
+        self.user = None
+        match = self.read("SELECT * FROM api.authenticate(%s)", (username,))
+        if not match or not check_password_hash(match[0]["password_hash"], password):
+            return False
+        self.user = self.get("users", match[0]["id"])
+        if not self.user or not self.user["is_active"]:
+            self.user = None
+        return self.user is not None
+
+    def allowed(self, action, record=None):
+        return self.user is not None and allowed_for(self.user, action, record)
+
+    def get(self, section, ident):
+        view = SCREENS[section].view
+        result = self.read(f"SELECT * FROM report.{view} WHERE id=%s", (ident,))
+        return result[0] if result else None
+
+    def overview(self):
+        counts = self.read("""SELECT
+          (SELECT count(*) FROM report.v_device_inventory WHERE lifecycle_status='in_service') AS devices,
+          (SELECT count(*) FROM report.v_active_connections) AS connections,
+          (SELECT count(*) FROM report.v_request_list WHERE overdue) AS overdue,
+          (SELECT count(*) FROM report.v_request_list WHERE is_open AND assigned_to=%s) AS mine
+        """, (self.user["id"],))[0]
+        tickets = self.read("""SELECT id,title,inventory_number,status,priority,assignee,due_at
+            FROM report.v_request_list WHERE is_open ORDER BY overdue DESC,due_at NULLS LAST,id LIMIT 8""")
+        plans = self.read("""SELECT id,work_type,inventory_number,planned_at,responsible,status
+            FROM report.v_maintenance_schedule WHERE status NOT IN ('closed','cancelled')
+            ORDER BY planned_at,id LIMIT 8""")
+        return counts, tickets, plans
+
+    def listing(self, section, search, page, filter_name, page_size=30):
+        screen = SCREENS[section]
+        clauses, args = [], []
+        if search:
+            value = search.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")
+            terms = [f"{col}::text ILIKE %s" for col in screen.search.split()]
+            args = ["%"+value+"%"] * len(terms)
+            if section == "addresses":
+                terms += ["host(address) LIKE %s", "network::text ILIKE %s"]
+                args += [value+"%", "%"+value+"%"]
+            if section == "requests":
+                terms.append("id::text=%s")
+                args.append(search.removeprefix("№").strip())
+            clauses.append("("+" OR ".join(terms)+")")
+        if section == "requests" and filter_name == "mine":
+            clauses.append("assigned_to=%s AND is_open")
+            args.append(self.user["id"])
+        elif section == "requests" and filter_name == "overdue":
+            clauses.append("overdue")
+        elif section == "requests" and filter_name == "open":
+            clauses.append("is_open")
+        elif section == "interfaces" and filter_name == "free":
+            clauses.append("is_free")
+        where = " WHERE "+" AND ".join(clauses) if clauses else ""
+        return self.read(f"SELECT * FROM report.{screen.view}{where} ORDER BY id LIMIT %s OFFSET %s",
+                         (*args, page_size+1, page*page_size))
+
+    def ports(self, device):
+        return self.read("""SELECT i.*,c.id AS link_id,
+              CASE WHEN c.port_a=i.id THEN c.endpoint_b ELSE c.endpoint_a END AS peer,
+              CASE WHEN c.port_a=i.id THEN c.device_b ELSE c.device_a END AS peer_device,
+              CASE WHEN i.is_archived THEN 'Архивирован' WHEN c.id IS NOT NULL THEN 'Подключён'
+                   WHEN i.is_free THEN 'Свободен' ELSE 'Недоступен' END AS port_status
+            FROM report.v_interfaces i LEFT JOIN report.v_active_connections c ON i.id IN (c.port_a,c.port_b)
+            WHERE i.device_id=%s ORDER BY i.kind='logical',i.name,i.id""", (device,))
+
+    def available_ports(self):
+        return self.read("""SELECT i.id,i.device_id,i.name,
+                   d.inventory_number || ' · ' || d.name AS device
+            FROM report.v_interfaces i JOIN report.v_device_inventory d ON d.id=i.device_id
+            WHERE i.is_free ORDER BY d.inventory_number,i.name""")
+
+    def related(self, section, tab, ident, page=0):
+        view, where = RELATED[section][tab]
+        records = self.read(f"SELECT * FROM report.{view} WHERE {where} ORDER BY id DESC LIMIT 51 OFFSET %s", (ident,page*50))
+        if tab == "history":
+            history_fields(records, self.read)
+            for item in records:
+                changes = item["changes"]
+                item["summary"] = "\n".join(
+                    f"{LABELS.get(key,key)}: {display(pair[0],key)} → {display(pair[1],key)}"
+                    for key,pair in changes.items()
+                ) or "Изменение записи"
+        return records
+
+    def references(self, entry):
+        return references(entry, self.read)
+
+    def choices(self, field, action):
+        if field in ENUMS:
+            if field == "is_active":
+                return [("true","Да"),("false","Нет")]
+            return [(code,CODES[code]) for code in ENUMS[field].split()]
+        view, label, where = LOOKUPS[field]
+        params = []
+        if field == "responsible_user_id" and "maintenance_task" in action:
+            where += " AND role_code<>'observer'"
+            if self.user["role_code"] != "admin":
+                where += " AND id=%s"
+                params.append(self.user["id"])
+        if field == "request_id" and self.user["role_code"] != "admin":
+            where += " AND assigned_to=%s"
+            params.append(self.user["id"])
+        return [(entry["id"],entry["label"]) for entry in self.read(
+            f"SELECT id,{label} AS label FROM report.{view} WHERE {where} ORDER BY label,id", params)]
+
+    def save(self, action, record, values, submission_key):
+        active_user = self.get("users", self.user["id"]) if self.user else None
+        if not active_user or not active_user["is_active"] or not allowed_for(active_user, action):
+            raise AccessError("У текущей роли нет прав на эту операцию.")
+        if record and not allowed_for(active_user, action, record):
+            raise AccessError("Операция недоступна для этой записи.")
+        payload = {}
+        for spec in ACTIONS[action][1].split():
+            key = spec.rstrip("?")
+            value = values.get(key)
+            value = value.strip() if isinstance(value, str) and key != "password" else value
+            if not value and not spec.endswith("?"):
+                raise ValueError(f"Заполните поле «{LABELS.get(key,key)}».")
+            if value and key in ("planned_at","due_at"):
+                try:
+                    value = datetime.fromisoformat(value).replace(tzinfo=timezone()).isoformat()
+                except ValueError:
+                    raise ValueError(f"Введите «{LABELS[key]}» в формате ГГГГ-ММ-ДД ЧЧ:ММ.") from None
+            if key == "password":
+                payload["password_hash"] = generate_password_hash(value)
+            else:
+                payload[key] = value or None
+        payload["expected_version"] = record.get("row_version") if record else None
+        if action == "add_work_log":
+            request = self.get("requests", payload["request_id"])
+            payload["expected_version"] = values.get("request_version", request["row_version"] if request else None)
+        if action == "create_request":
+            payload["submission_key"] = submission_key or str(uuid4())
+        result = change(action, active_user["id"], payload, record["id"] if record else None,
+                        config=database_config(database=self.database))
+        target = "requests" if action == "start_maintenance_task" else ACTION_SCREEN[action]
+        return target, None if action in ("disconnect_link","release_ip") else result
+
+    def report(self, key, args=()):
+        return self.read(REPORTS[key][2], args)
+
+
+def export_csv(path, columns, records):
+    with open(path, "w", encoding="utf-8-sig", newline="") as output:
+        writer = csv.writer(output, delimiter=";")
+        writer.writerow([LABELS.get(col,col) for col in columns])
+        for record in records:
+            values = [display(record.get(col),col) for col in columns]
+            writer.writerow(["'"+v if v.lstrip().startswith(("=","+","-","@")) or v.startswith(("\t","\r","\n")) else v for v in values])

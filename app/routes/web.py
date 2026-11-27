@@ -11,37 +11,12 @@ from app.queries.catalog import ACTIONS, ADMIN_SCREENS, ENUMS, LABELS, LOOKUPS, 
 from app.queries.reports import REPORTS, period
 from app.queries.details import history_fields, references
 from app.services.database import change, rows
+from app.services.permissions import ACTION_SCREEN, allowed_for
 
 bp = Blueprint("web", __name__)
 PAGE = 25
-ACTION_SCREEN = {name:key for key,s in SCREENS.items() for name in (s.create+" "+s.actions).split()}
-
-
 def allowed(name, row=None):
-    role = g.user["role_code"]
-    if role == "observer":
-        return False
-    if ACTION_SCREEN[name] in ADMIN_SCREENS or name in ("assign_request","retire_device"):
-        if role != "admin":
-            return False
-    if row is None:
-        return True
-    if ACTION_SCREEN[name]=="requests":
-        status = row["status"]
-        if status in ("closed","cancelled"):
-            return False
-        if name=="claim_request":
-            return row["assigned_to"] is None
-        if name!="assign_request" and role!="admin" and g.user["id"]!=row["assigned_to"]:
-            return False
-        required = {"start_request":"new","resume_request":"waiting","pause_request":"in_progress","close_request":"in_progress"}
-        if name in required:
-            return status==required[name] and row["assigned_to"] is not None
-    if ACTION_SCREEN[name]=="plans" and (row["status"]!="planned" or (role!="admin" and row["responsible_user_id"]!=g.user["id"])):
-        return False
-    if ACTION_SCREEN[name]=="devices" and row["lifecycle_status"]=="retired":
-        return False
-    return True
+    return allowed_for(g.user, name, row)
 
 
 @bp.route("/login", methods=["GET","POST"])

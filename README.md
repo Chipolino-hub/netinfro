@@ -2,7 +2,23 @@
 
 Приложение для учёта оборудования, портов, IPv4-адресов и обслуживания. PostgreSQL 17 работает в Linux-контейнере Docker Desktop, Flask и Waitress — в Windows. Интерфейс доступен по адресу http://127.0.0.1:8000. Модель, потенциальные ключи и проверка третьей нормальной формы приведены в [docs/data-model.md](docs/data-model.md).
 
-## Запуск
+## Windows-приложение
+
+Готовая сборка открывается двойным щелчком по `dist\NetInfra\NetInfra.exe`. Перед запуском включите Docker Desktop и запустите PostgreSQL этого проекта. Для авторизации используются логин `admin` и значение `DEMO_ADMIN_PASSWORD` из локального файла `.env`. Можно войти под существующей учётной записью PostgreSQL-приложения.
+
+Первичная настройка базы выполняется командами из следующего раздела. Из корня проекта соберите приложение или запустите его из исходников:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --onedir --name NetInfra --icon desktop/netinfra.ico --add-data 'desktop/theme.qss:desktop' desktop/__main__.py
+.\.venv\Scripts\pythonw.exe -m desktop
+```
+
+Сборка состоит из `NetInfra.exe` и папки `_internal`. Для переноса перемещайте всю папку `NetInfra`. Программа читает локальный `.env` из папки приложения или из корня проекта, когда запущена из `dist\NetInfra`. Конфигурацию можно также задать через `NETINFRA_ENV_FILE`. Данные хранятся в PostgreSQL, указанной в параметре `DB_NAME`. По умолчанию используется `netinfra_dev`.
+
+Сквозной тест Qt на `netinfra_test` запускается из корня проекта командой `.\.venv\Scripts\python.exe -m tests.desktop_smoke`. Скриншоты теста сохраняются в `.local\desktop-preview`.
+
+## Запуск веб-версии
 
 Откройте PowerShell в папке проекта и запустите Docker Desktop. Для уже настроенного проекта достаточно второй команды.
 

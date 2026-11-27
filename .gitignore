@@ -6,3 +6,6 @@ __pycache__/
 .local/
 backups/
 docs/reference/
+dist/
+build/
+*.spec
