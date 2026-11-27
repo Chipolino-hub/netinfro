@@ -1,0 +1,9 @@
+{% extends 'base.html' %}{% from 'shared.html' import table,pager with context %}{% block body %}
+<p class="crumb"><a href="{{url_for('web.listing',section=section)}}">{{s.title}}</a> / № {{row.id}}</p><header><h1>{{title}}</h1></header>
+<nav class="tabs"><a class="{{'selected' if tab=='main'}}" href="{{url_for('web.card',section=section,ident=row.id)}}">Карточка</a>{% for k in tabs %}<a class="{{'selected' if tab==k}}" href="{{url_for('web.card',section=section,ident=row.id,tab=k)}}">{{screens[k].title if k in screens else 'История'}}</a>{% endfor %}</nav>
+{% if tab=='main' %}<dl class="facts">{% for k,v in row.items() if k in labels and k not in ('id','device_type_id','model_id','location_id','responsible_user_id','assigned_to','subnet_id','interface_id','port_a','port_b','manufacturer_id','performed_by') %}<div><dt>{{labels[k]}}</dt><dd>{% if k in ('device_id','request_id') and v %}<a href="{{url_for('web.card',section='devices' if k=='device_id' else 'requests',ident=v)}}">№ {{v}}</a>{% else %}{{v|display}}{% endif %}</dd></div>{% endfor %}</dl>
+<div class="buttons">{% for name in s.actions.split() if allowed(name,row) %}<a class="button secondary" href="{{url_for('web.action',name=name,ident=row.id)}}">{{actions[name][0]}}</a>{% endfor %}</div>
+{% else %}
+{% if tab in ('interfaces','requests','plans') and allowed(screens[tab].create) %}<a class="button" href="{{url_for('web.action',name=screens[tab].create,device_id=row.id)}}">{{actions[screens[tab].create][0]}}</a>{% endif %}
+{% if tab=='works' and row.status=='in_progress' and allowed('add_work_log') and (g.user.role_code=='admin' or row.assigned_to==g.user.id) %}<a class="button" href="{{url_for('web.action',name='add_work_log',request_id=row.id)}}">Записать работу</a>{% endif %}
+{{table(columns,data,tab)}}{{pager(page,more)}}{% endif %}{% endblock %}

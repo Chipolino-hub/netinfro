@@ -1,0 +1,8 @@
+{% macro table(columns,data,section='') -%}<div class="table-wrap"><table><thead><tr>{% for col in columns %}<th>{{labels.get(col,col)}}</th>{% endfor %}</tr></thead><tbody>
+{% for row in data %}<tr>{% for col in columns %}<td>{% if loop.first and section in screens %}<a href="{{url_for('web.card',section=section,ident=row.id)}}">{{row[col]|display}}</a>
+{% elif col in ('status','lifecycle_status','technical_condition') %}<span class="badge {{row[col]}}">{{row[col]|display}}</span>
+{% elif col=='changes' %}<details><summary>Поля ({{row[col]|length}})</summary><dl>{% for k,pair in row[col].items() %}<dt>{{labels.get(k,k)}}</dt><dd>{{pair[0]|display}} → {{pair[1]|display}}</dd>{% endfor %}</dl></details>
+{% elif col=='inventory_number' and row.device_id %}<a href="{{url_for('web.card',section='devices',ident=row.device_id)}}">{{row[col]}}</a>
+{% else %}{{row[col]|display}}{% endif %}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{columns|length}}" class="empty">Записей нет</td></tr>{% endfor %}
+</tbody></table></div>{%- endmacro %}
+{% macro pager(page,more) %}{% if page>1 or more %}<nav class="pages" aria-label="Страницы">{% if page>1 %}<a href="{{page_url(page-1)}}">← Назад</a>{% endif %}<span>Страница {{page}}</span>{% if more %}<a href="{{page_url(page+1)}}">Далее →</a>{% endif %}</nav>{% endif %}{% endmacro %}

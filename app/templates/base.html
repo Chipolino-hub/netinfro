@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ title }} · Реестр сети</title><link rel="stylesheet" href="{{ url_for('static',filename='app.css') }}"></head>
+<body>{% if g.user %}<aside><a class="brand" href="{{url_for('web.home')}}"><span class="mark" aria-hidden="true">⌘</span> Реестр сети</a>
+<nav aria-label="Основное меню">{% for caption,href,active in [
+('Обзор',url_for('web.home'),request.endpoint=='web.home'),
+('Оборудование',url_for('web.listing',section='devices'),section=='devices'),
+('Сеть',url_for('web.listing',section='connections'),section in network),
+('Заявки',url_for('web.listing',section='requests'),section in ('requests','works')),
+('Обслуживание',url_for('web.listing',section='plans'),section=='plans'),
+('Отчёты',url_for('web.reports'),request.endpoint=='web.reports')] %}<a href="{{href}}" class="{{'active' if active}}">{{caption}}</a>{% endfor %}
+{% if g.user.role_code=='admin' %}<a class="{{'active' if section in admin}}" href="{{url_for('web.listing',section='users')}}">Администрирование</a>{% endif %}</nav>
+<footer><b>{{ g.user.full_name }}</b><small>{{ g.user.role_code|display }}</small><form action="{{url_for('web.logout')}}" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><button class="plain">Выйти</button></form></footer></aside>{% endif %}
+<main class="{{'guest' if not g.user}}">{% for category,msg in get_flashed_messages(with_categories=true) %}<p class="notice {{category}}" role="status">{{msg}}</p>{% endfor %}
+{% block body %}{% endblock %}</main></body></html>

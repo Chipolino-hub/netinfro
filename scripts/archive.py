@@ -1,0 +1,59 @@
+"""Stream pg_dump/pg_restore in binary mode. Each restore gets a fresh database."""
+import argparse
+from datetime import datetime, timezone
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+
+from app.config import ROOT, database_config
+from scripts.manage import DATABASES
+
+
+def backup(docker, database):
+    if database not in DATABASES:
+        raise ValueError("Недопустимая база")
+    folder = ROOT / "backups"
+    folder.mkdir(exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = folder / f"{database}-{stamp}-{uuid4().hex[:8]}.dump"
+    temp = path.with_suffix(".partial")
+    try:
+        with temp.open("xb") as stream:
+            subprocess.run([docker,"compose","exec","-T","db","pg_dump","-U","postgres","-Fc",database],
+                           cwd=ROOT, stdout=stream,check=True)
+        temp.rename(path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return path
+
+
+def restore(docker, path):
+    stamp = uuid4().hex[:12]
+    target = "netinfra_restore_"+stamp
+    with Path(path).open("rb") as stream, psycopg.connect(**database_config("postgres","postgres"),autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {} OWNER netinfra_owner TEMPLATE template0").format(sql.Identifier(target)))
+        conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(target)))
+        conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO netinfra_runtime,netinfra_migrator").format(sql.Identifier(target)))
+        subprocess.run([docker,"compose","exec","-T","db","pg_restore","--single-transaction","--exit-on-error",
+                        "-U","postgres","-d",target],cwd=ROOT,stdin=stream,check=True)
+    with psycopg.connect(**database_config("runtime",target)) as conn:
+        counts = conn.execute("SELECT (SELECT count(*) FROM report.v_device_inventory),(SELECT count(*) FROM report.v_history)").fetchone()
+        grants = conn.execute("""SELECT has_function_privilege(current_user,'api.register_device(bigint,jsonb,bigint)','execute'),
+                                 has_table_privilege(current_user,
+                                     (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                                      WHERE n.nspname='core' AND c.relname='devices'),'insert')""").fetchone()
+        if grants != (True,False):
+            raise RuntimeError("Проверка прав восстановленной базы не прошла")
+    return target,counts
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("backup","restore"))
+    parser.add_argument("source")
+    parser.add_argument("--docker",default="docker")
+    args = parser.parse_args()
+    print(backup(args.docker,args.source) if args.command=="backup" else restore(args.docker,args.source))

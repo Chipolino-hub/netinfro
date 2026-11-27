@@ -1,0 +1,5 @@
+{% extends 'base.html' %}{% from 'shared.html' import table,pager with context %}{% block body %}
+<header><h1>{{title}}</h1><a class="button secondary" href="{{url_for('web.reports',**dict(request.args.to_dict(),format='csv'))}}">Скачать CSV</a></header>
+<form class="filters"><label>Отчёт<select name="kind">{% for k,v in options.items() %}<option value="{{k}}" {{'selected' if key==k}}>{{v[0]}}</option>{% endfor %}</select></label>
+<label>Работы с<input type="date" name="start" value="{{start}}"></label><label>До (исключая)<input type="date" name="end" value="{{end}}"></label><button>Сформировать</button></form>
+<h2>{{report_title}}</h2>{{table(columns,data)}}{{pager(page,more)}}{% endblock %}
