@@ -9,7 +9,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from app.config import timezone
 from app.queries.catalog import ACTIONS, ADMIN_SCREENS, ENUMS, LABELS, LOOKUPS, SCREENS
 from app.queries.reports import REPORTS, period
-from app.queries.details import references
+from app.queries.details import history_fields, references
 from app.services.database import change, rows
 
 bp = Blueprint("web", __name__)
@@ -69,7 +69,9 @@ def home():
        (SELECT count(*) FROM report.v_request_list WHERE is_open) AS requests,
        (SELECT count(*) FROM report.v_maintenance_schedule WHERE overdue) AS plans""")[0]
     recent = rows("SELECT * FROM report.v_request_list WHERE is_open ORDER BY due_at NULLS LAST,id LIMIT 6")
-    return render_template("home.html", title="Обзор инфраструктуры", counts=counts, recent=recent)
+    upcoming = rows("""SELECT * FROM report.v_maintenance_schedule WHERE planned_at>=now()
+        AND status NOT IN ('closed','cancelled') ORDER BY planned_at,id LIMIT 5""")
+    return render_template("home.html",upcoming=upcoming, title="Обзор инфраструктуры", counts=counts, recent=recent)
 
 
 def screen(key):
@@ -97,7 +99,7 @@ FILTERS = {"devices":{"location_id":"%s::bigint=ANY(ancestors)", "device_type_id
                       "lifecycle_status":"lifecycle_status=%s", "technical_condition":"technical_condition=%s"},
            "addresses":{"subnet_id":"subnet_id=%s::bigint"}, "interfaces":{"is_free":"is_free=%s::boolean"},
            "requests":{"assigned_to":"assigned_to=%s::bigint","status":"status=%s", "overdue":"overdue=%s::boolean"},
-           "plans":{"overdue":"overdue=%s::boolean"}}
+           "plans":{"overdue":"overdue=%s::boolean","responsible_user_id":"responsible_user_id=%s::bigint"}}
 
 
 def choices(key, action=""):
@@ -171,6 +173,8 @@ def card(section,ident):
         data = rows(f"SELECT * FROM report.{view} WHERE {condition} ORDER BY id DESC LIMIT %s OFFSET %s",
                     (ident,PAGE+1,(page-1)*PAGE))
         columns = SCREENS[tab].columns.split() if tab in SCREENS else ["occurred_at","actor","entity_type","action","changes","comment"]
+    if tab=="history":
+        history_fields(data)
     interfaces = []
     if section=="devices" and tab in ("main","interfaces"):
         interfaces = rows("""SELECT i.*,c.id AS link_id,

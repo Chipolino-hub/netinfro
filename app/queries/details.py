@@ -18,6 +18,22 @@ for field in ("responsible_user_id","assigned_to","created_by","assigned_by","pe
     REFERENCES[field] = ("users","v_users","full_name")
 
 
+def history_fields(events):
+    """Resolve reference values in one query per reference field on this page."""
+    hidden = {"id","submission_key","row_version","updated_at","operation_id"}
+    references_by_field = dict(REFERENCES, port_1=REFERENCES["port_a"],
+                               port_2=REFERENCES["port_b"], task_id=("plans","v_maintenance_schedule","work_type"))
+    names = {}
+    for key, (_,view,expression) in references_by_field.items():
+        ids = {int(v) for e in events for v in e["changes"].get(key,[]) if v is not None}
+        if ids:
+            found = rows(f"SELECT id,{expression} AS label FROM report.{view} WHERE id=ANY(%s)",(list(ids),))
+            names[key] = {str(r["id"]):r["label"] for r in found}
+    for event in events:
+        event["changes"] = {key:[names.get(key,{}).get(str(v),v) for v in pair]
+                            for key,pair in event["changes"].items() if key not in hidden}
+
+
 def references(row):
     result = {}
     for field, (section,view,expression) in REFERENCES.items():

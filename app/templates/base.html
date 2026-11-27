@@ -1,6 +1,6 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ title }} · Реестр сети</title><link rel="stylesheet" href="{{ url_for('static',filename='app.css') }}"></head>
-<body>{% if g.user %}<aside><a class="brand" href="{{url_for('web.home')}}"><span class="mark" aria-hidden="true">⌘</span> Реестр сети</a>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ title }} · Реестр сети</title><link rel="stylesheet" href="{{ url_for('static',filename='app.css') }}"><link rel="stylesheet" href="{{url_for('static',filename='console.css')}}"></head>
+<body>{% if g.user %}<aside><a class="brand" href="{{url_for('web.home')}}"><span class="mark" aria-hidden="true"></span> Реестр сети</a>
 <nav aria-label="Основное меню">{% for caption,href,active in [
 ('Обзор',url_for('web.home'),request.endpoint=='web.home'),
 ('Оборудование',url_for('web.listing',section='devices'),section=='devices'),
