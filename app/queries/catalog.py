@@ -17,7 +17,7 @@ SCREENS = {
     "connections": Screen("Соединения", "v_active_connections", "endpoint_a endpoint_b medium label", "connect_ports", "disconnect_link", "endpoint_a endpoint_b label"),
     "subnets": Screen("Подсети", "v_subnets", "name network purpose is_active", "create_subnet", "update_subnet deactivate_subnet", "name"),
     "addresses": Screen("IP-адреса", "v_ip_assignments", "address subnet port_name assigned_at", "assign_ip", "release_ip", "port_name subnet"),
-    "requests": Screen("Заявки", "v_request_list", "id title inventory_number status priority assignee due_at overdue", "create_request", "assign_request claim_request start_request pause_request resume_request close_request cancel_request", "title inventory_number"),
+    "requests": Screen("Заявки", "v_request_list", "id title inventory_number status priority assignee due_at overdue", "create_request", "assign_request claim_request triage_request start_request pause_request resume_request close_request cancel_request", "title inventory_number"),
     "works": Screen("Выполненные работы", "v_work", "inventory_number performer performed_at duration_minutes description result", "add_work_log", "update_work_log", "inventory_number performer"),
     "plans": Screen("План обслуживания", "v_maintenance_schedule", "work_type inventory_number planned_at responsible status overdue", "create_maintenance_task", "update_maintenance_task start_maintenance_task cancel_maintenance_task", "work_type inventory_number"),
     "users": Screen("Пользователи", "v_users", "username full_name role_code is_active", "create_user", "update_user change_password", "username full_name"),
@@ -129,7 +129,8 @@ device_b=Второе устройство
 CODES = dict(line.split("=", 1) for line in """
 admin=Администратор
 engineer=Инженер
-observer=Наблюдатель
+observer=Руководитель
+employee=Сотрудник
 stock=На складе
 in_service=В эксплуатации
 maintenance=Обслуживание
@@ -192,6 +193,8 @@ ACTIONS = {
     "assign_ip": ("Назначить адрес", "subnet_id interface_id address comment?"),
     "release_ip": ("Освободить адрес", ""),
     "create_request": ("Создать заявку", "device_id title request_type priority description due_at?"),
+    "report_fault": ("Сообщить о неисправности", "device_id title description"),
+    "triage_request": ("Приоритет и срок", "priority due_at?"),
     "assign_request": ("Назначить исполнителя", "assigned_to"),
     "claim_request": ("Взять себе", ""),
     "start_request": ("Начать работу", ""),
@@ -217,13 +220,13 @@ for stem, title, fields in [
 
 ENUMS = {"lifecycle_status":"in_service stock maintenance", "technical_condition":"operational unknown faulty",
          "kind":"physical logical", "request_type":"fault maintenance change", "priority":"normal low high critical",
-         "role_code":"observer engineer admin", "is_active":"true false"}
+         "role_code":"observer employee engineer admin", "is_active":"true false"}
 
 LOOKUPS = {
     "device_id": ("v_device_inventory","inventory_number || ' · ' || name","lifecycle_status<>'retired'"),
     "location_id": ("v_locations","path","is_active"), "parent_id": ("v_locations","path","depth<3 AND is_active"),
     "model_id": ("v_models","manufacturer || ' · ' || name","is_active"),
-    "responsible_user_id": ("v_users","full_name","is_active"), "assigned_to": ("v_users","full_name","is_active AND role_code<>'observer'"),
+    "responsible_user_id": ("v_users","full_name","is_active"), "assigned_to": ("v_users","full_name","is_active AND role_code IN ('admin','engineer')"),
     "manufacturer_id": ("v_manufacturers","name","is_active"), "device_type_id": ("v_device_types","name","is_active"),
     "port_a": ("v_interfaces","port_name","is_free"), "port_b": ("v_interfaces","port_name","is_free"),
     "interface_id": ("v_interfaces","port_name","NOT is_archived AND lifecycle_status IN ('maintenance','in_service')"),

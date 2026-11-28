@@ -7,6 +7,7 @@
 | Отношение | Потенциальные ключи | Остальные атрибуты и ссылки |
 |---|---|---|
 | app_users | id или username (норм.) | password_hash, full_name, role_code, is_active, created_at |
+| login_sessions | token_hash | user_id → app_users, expires_at |
 | locations | id или (parent_id, name норм.) | parent_id → locations, name, is_active. Корень образует общую область имён |
 | manufacturers | id или name (норм.) | name, is_active |
 | device_types | id или name (норм.) | name, is_active |

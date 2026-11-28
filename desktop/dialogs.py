@@ -2,9 +2,9 @@ from datetime import datetime
 from uuid import uuid4
 
 import psycopg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QDate, QTime
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QScrollArea, QTextEdit,
+    QCheckBox, QComboBox, QDateTimeEdit, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QScrollArea, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
@@ -22,6 +22,7 @@ class Editor(QDialog):
         self.submission = str(uuid4())
         self.initial = {**(record or {}), **(initial or {})}
         self.fields = {}
+        self.date_switches = {}
         self.result_ref = None
         self.setWindowTitle(ACTIONS[action][0])
         self.resize(590, 540)
@@ -63,7 +64,25 @@ class Editor(QDialog):
 
     def add_field(self,key,optional):
         value = self.initial.get(key)
-        if key in ENUMS or key in LOOKUPS:
+        if key in {"due_at","planned_at"}:
+            field = QDateTimeEdit()
+            field.setCalendarPopup(True)
+            field.setDisplayFormat("dd.MM.yyyy HH:mm")
+            local = value or datetime.now(timezone())
+            if isinstance(local,str):
+                local = datetime.fromisoformat(local)
+            if local.tzinfo:
+                local = local.astimezone(timezone())
+            field.setDate(QDate(local.year,local.month,local.day))
+            field.setTime(QTime(local.hour,local.minute))
+            if optional:
+                switch = QCheckBox("Указать срок")
+                switch.setChecked(value is not None)
+                switch.toggled.connect(field.setEnabled)
+                field.setEnabled(switch.isChecked())
+                self.form.addRow("",switch)
+                self.date_switches[key] = switch
+        elif key in ENUMS or key in LOOKUPS:
             field = QComboBox()
             field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             field.setMinimumContentsLength(18)
@@ -80,10 +99,6 @@ class Editor(QDialog):
             field.setPlainText(str(value or ""))
         else:
             field = QLineEdit()
-            if key in {"due_at","planned_at"}:
-                field.setPlaceholderText("ГГГГ-ММ-ДД ЧЧ:ММ")
-                if isinstance(value,datetime):
-                    value = value.astimezone(timezone()).strftime("%Y-%m-%d %H:%M")
             if key.endswith("_date"):
                 field.setPlaceholderText("ГГГГ-ММ-ДД")
             if key == "password":
@@ -164,7 +179,9 @@ class Editor(QDialog):
     def save(self):
         values = {"request_version": self.initial["request_version"]} if "request_version" in self.initial else {}
         for name, widget in self.fields.items():
-            if isinstance(widget,QComboBox):
+            if isinstance(widget,QDateTimeEdit):
+                values[name] = widget.dateTime().toString("yyyy-MM-ddTHH:mm") if widget.isEnabled() else None
+            elif isinstance(widget,QComboBox):
                 values[name] = widget.currentData()
             elif isinstance(widget,QTextEdit):
                 values[name] = widget.toPlainText()

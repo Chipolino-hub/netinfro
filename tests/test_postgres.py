@@ -12,7 +12,8 @@ from app import create_app
 from app.config import database_config
 from app.queries.catalog import SCREENS
 from app.queries.reports import REPORTS
-from app.services.database import call
+from app.services.database import call, change, rows, sign_in
+from desktop.data import AccessError, Inventory
 
 TEST_DB = "netinfra_test"
 
@@ -20,6 +21,9 @@ TEST_DB = "netinfra_test"
 def connection(role="runtime"):
     conn = psycopg.connect(**database_config(role,TEST_DB),row_factory=dict_row)
     conn.isolation_level = psycopg.IsolationLevel.SERIALIZABLE
+    if role=="runtime":
+        token = sign_in("admin",os.environ["DEMO_ADMIN_PASSWORD"],database_config(role,TEST_DB))
+        conn.execute("SELECT set_config('netinfra.session_token',%s,true)",(str(token),))
     if conn.execute("SELECT current_database() AS db").fetchone()["db"]!=TEST_DB:
         conn.close()
         raise RuntimeError("Проверки разрешены только в netinfra_test")
@@ -206,6 +210,62 @@ class RaceTests(unittest.TestCase):
         with connection() as conn:
             self.assertFalse(one(conn,"""SELECT EXISTS(SELECT FROM report.v_device_inventory d JOIN report.v_request_list r ON r.device_id=d.id
                              WHERE d.id=%s AND d.lifecycle_status='retired' AND r.is_open)""",(dev,)))
+
+
+class EmployeeAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.config = database_config("runtime",TEST_DB)
+        self.admin = Inventory(TEST_DB)
+        self.assertTrue(self.admin.login("admin",os.environ["DEMO_ADMIN_PASSWORD"]))
+        self.addCleanup(self.admin.logout)
+        self.device = self.admin.listing("devices","NET-001",0,"")[0]["id"]
+
+    def employee(self):
+        user = Inventory(TEST_DB)
+        name, password = uuid4().hex,uuid4().hex
+        self.admin.save("create_user",None,dict(username=name,full_name="Тест доступа",role_code="employee",password=password),None)
+        self.assertTrue(user.login(name,password))
+        self.addCleanup(user.logout)
+        return user
+
+    def test_ownership_and_permissions(self):
+        first,second = self.employee(),self.employee()
+        payload = dict(device_id=self.device,title="Заявка сотрудника",description="Нет связи")
+        key = str(uuid4())
+        _,first_id = first.save("report_fault",None,payload,key)
+        _,second_id = second.save("report_fault",None,payload,None)
+        self.assertEqual([r["id"] for r in first.my_requests(0,20)],[first_id])
+        self.assertEqual([r["id"] for r in second.my_requests(0,20)],[second_id])
+        self.assertEqual(first.save("report_fault",None,payload,key)[1],first_id)
+        self.assertFalse(first.read("SELECT * FROM report.v_my_requests WHERE id=%s",(second_id,)))
+        self.assertIsNone(first.get("requests",second_id))
+        for view in ("v_request_list","v_history","v_work","v_device_service_summary","v_users","v_maintenance_schedule"):
+            with self.subTest(view=view):
+                self.assertFalse(first.read(f"SELECT * FROM report.{view}"))
+        with self.assertRaises(AccessError):
+            first.save("triage_request",None,{},None)
+        for action, actor in (("claim_request",first.user["id"]),("claim_request",self.admin.user["id"]),
+                              ("report_fault",second.user["id"])):
+            with self.subTest(action=action,actor=actor), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                change(action,actor,{},second_id,config=self.config,token=first.token)
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            first.read("SELECT id FROM core.service_requests")
+        self.assertFalse(rows("SELECT * FROM report.v_request_list",config=self.config))
+        record = self.admin.get("requests",first_id)
+        self.assertEqual((record["created_by"],record["status"],record["priority"],record["due_at"]),
+                         (first.user["id"],"new",None,None))
+        self.assertNotIn((first.user["id"],"Тест доступа"),self.admin.choices("assigned_to","assign_request"))
+        self.admin.save("change_password",self.admin.get("users",first.user["id"]),{"password":uuid4().hex},None)
+        self.assertFalse(first.my_requests(0,20))
+        with self.assertRaises(AccessError):
+            first.save("report_fault",None,payload,None)
+        observer = Inventory(TEST_DB)
+        self.assertTrue(observer.login("observer",os.environ["DEMO_OBSERVER_PASSWORD"]))
+        self.addCleanup(observer.logout)
+        self.assertIsNotNone(observer.get("requests",first_id))
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            change("triage_request",observer.user["id"],{"expected_version":1,"priority":"high"},first_id,
+                   config=self.config,token=observer.token)
 
 
 class WebTests(unittest.TestCase):

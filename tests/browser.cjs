@@ -74,6 +74,7 @@ async function test() {
     const peer = await submit("Добавить интерфейс");
     await page.goto(url+"/card/interfaces/"+iface);
     await link("Соединить порты");
+    await page.waitForFunction(() => document.querySelector('[name="device_a"]')?.options.length > 1);
     assert.equal(await input("device_a").inputValue(),String(device));
     assert.equal(await input("port_a").inputValue(),String(iface));
     assert.equal(await input("device_b").locator('option[value="'+device+'"]').count(),0);
@@ -161,8 +162,10 @@ async function test() {
       assert.equal((await page.goto(url+"/list/users")).status(),403);
     }
     const verify = [
-      "import sys,psycopg", "from app.config import database_config",
+      "import os,sys,psycopg", "from app.config import database_config", "from app.services.database import sign_in",
       "c=psycopg.connect(**database_config('runtime','netinfra_test'))",
+      "token=sign_in('observer',os.environ['DEMO_OBSERVER_PASSWORD'],database_config('runtime','netinfra_test'))",
+      "c.execute(\"SELECT set_config('netinfra.session_token',%s,true)\",(str(token),))",
       "r=c.execute('SELECT status,minutes,device_id FROM report.v_request_list WHERE id=%s',(sys.argv[1],)).fetchone()",
       "assert r==('closed',12,int(sys.argv[2])),r",
       "assert c.execute('SELECT count(*) FROM report.v_ip_assignments WHERE device_id=%s',(r[2],)).fetchone()[0]==1",

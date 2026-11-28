@@ -2,11 +2,14 @@ from app.queries.catalog import ADMIN_SCREENS, SCREENS
 
 
 ACTION_SCREEN = {name:key for key,s in SCREENS.items() for name in (s.create+" "+s.actions).split()}
+ACTION_SCREEN["report_fault"] = "requests"
 
 
 def allowed_for(user, name, row=None):
     role = user["role_code"]
-    if role == "observer":
+    if name == "report_fault":
+        return role == "employee"
+    if role not in ("admin", "engineer"):
         return False
     if ACTION_SCREEN[name] in ADMIN_SCREENS or name in ("assign_request","retire_device"):
         if role != "admin":

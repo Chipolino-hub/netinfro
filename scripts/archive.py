@@ -22,7 +22,8 @@ def backup(docker, database):
     temp = path.with_suffix(".partial")
     try:
         with temp.open("xb") as stream:
-            subprocess.run([docker,"compose","exec","-T","db","pg_dump","-U","postgres","-Fc",database],
+            subprocess.run([docker,"compose","exec","-T","db","pg_dump","-U","postgres","-Fc",
+                            "--exclude-table-data=core.login_sessions",database],
                            cwd=ROOT, stdout=stream,check=True)
         temp.rename(path)
     finally:
@@ -40,13 +41,15 @@ def restore(docker, path):
         subprocess.run([docker,"compose","exec","-T","db","pg_restore","--single-transaction","--exit-on-error",
                         "-U","postgres","-d",target],cwd=ROOT,stdin=stream,check=True)
     with psycopg.connect(**database_config("runtime",target)) as conn:
-        counts = conn.execute("SELECT (SELECT count(*) FROM report.v_device_inventory),(SELECT count(*) FROM report.v_history)").fetchone()
         grants = conn.execute("""SELECT has_function_privilege(current_user,'api.register_device(bigint,jsonb,bigint)','execute'),
                                  has_table_privilege(current_user,
                                      (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                                       WHERE n.nspname='core' AND c.relname='devices'),'insert')""").fetchone()
         if grants != (True,False):
             raise RuntimeError("Проверка прав восстановленной базы не прошла")
+    with psycopg.connect(**database_config("migrator",target)) as conn:
+        conn.execute("SET LOCAL ROLE netinfra_owner")
+        counts = conn.execute("SELECT (SELECT count(*) FROM report.v_device_inventory),(SELECT count(*) FROM report.v_history)").fetchone()
     return target,counts
 
 

@@ -1,13 +1,15 @@
 """Exercise the Qt interface against netinfra_test. Run with python -m tests.desktop_smoke."""
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QTableWidget
+from PySide6.QtWidgets import QDateTimeEdit, QPushButton, QTableWidget
 
 from desktop.data import Inventory, export_csv
+from app.config import timezone
 from desktop.dialogs import Editor
 from desktop.window import Login, MainWindow, Workspace, make_application
 
@@ -63,10 +65,25 @@ def run():
     inventory = window.inventory
     sample = inventory.read("SELECT * FROM report.v_device_inventory ORDER BY id LIMIT 1")[0]
     tag = uuid4().hex[:10]
+    employee_login, employee_password = f"qt-{tag}",uuid4().hex
+    inventory.save("create_user",None,dict(username=employee_login,full_name="Сотрудник Qt",
+                   role_code="employee",password=employee_password),None)
     dataset = dict(model_id=sample["model_id"],location_id=sample["location_id"],
                    responsible_user_id=sample["responsible_user_id"],lifecycle_status="in_service",technical_condition="operational")
     first = commit("register_device",initial=dict(dataset,inventory_number=f"QT-{tag}",name="Коммутатор лаборатории"))
     second = commit("register_device",initial=dict(dataset,inventory_number=f"QT-{tag}-B",name="Распределительный коммутатор"))
+    stock = commit("register_device",initial=dict(dataset,inventory_number=f"STOCK-{tag}",name="Запас",lifecycle_status="stock"))
+    click(next(b for b in workspace.base_page.findChildren(QPushButton) if "В эксплуатации" in b.text()))
+    assert workspace.base_page.filter.currentData()=="in_service"
+    assert not inventory.listing("devices",f"STOCK-{tag}",0,"in_service")
+    assert inventory.listing("devices",f"STOCK-{tag}",0,"")[0]["id"]==stock
+    now = datetime.now(timezone()).replace(second=0,microsecond=0)
+    plan = Editor(window,inventory,"create_maintenance_task",initial=dict(device_id=first,work_type="Осмотр",
+                  description=tag,responsible_user_id=sample["responsible_user_id"],planned_at=now+timedelta(days=1)))
+    assert isinstance(plan.fields["planned_at"],QDateTimeEdit) and plan.fields["planned_at"].calendarPopup()
+    plan.save()
+    assert plan.result_ref,plan.message.text()
+    assert inventory.get("plans",plan.result_ref[1])["planned_at"]==now+timedelta(days=1)
     first_port = commit("add_interface",initial={"device_id":first,"name":"eth01","kind":"physical","speed_mbps":"1000"})
     second_port = commit("add_interface",initial={"device_id":second,"name":"eth01","kind":"physical"})
     connection = {"device_a":first,"port_a":first_port,"device_b":second,"port_b":second_port,"medium":"Витая пара"}
@@ -108,6 +125,7 @@ def run():
         "device_id":first,"title":"Проверить маркировку кабеля","description":"Сверить порты с реестром.",
         "request_type":"change","priority":"normal",
     })
+    assert inventory.get("requests",request)["due_at"] is None
     commit("claim_request",inventory.get("requests",request))
     commit("start_request",inventory.get("requests",request))
     commit("close_request",inventory.get("requests",request),{"resolution":"Проверено"},fail=True)
@@ -125,6 +143,19 @@ def run():
     report = workspace.base_page
     export_csv(folder/"report.csv",report.columns,report.records)
     assert f"QT-{tag}" in (folder/"report.csv").read_text(encoding="utf-8-sig")
+    window.show_login()
+    login(employee_login,employee_password)
+    workspace = window.centralWidget()
+    assert set(workspace.nav_buttons)=={"report_fault","my_requests"}
+    form = workspace.base_page
+    form.device.setCurrentIndex(form.device.findData(first))
+    form.subject.setText("Пропала связь "+tag)
+    form.description.setPlainText("На рабочем месте недоступна сеть.")
+    click(form.submit)
+    assert workspace.section=="my_requests"
+    own = inventory.my_requests(0,30)
+    assert len(own)==1 and own[0]["status"]=="new"
+    fault = own[0]["id"]
     for role in ("engineer","observer"):
         window.show_login()
         login(role,os.environ[f"DEMO_{role.upper()}_PASSWORD"])
@@ -135,8 +166,43 @@ def run():
         workspace.open_record("devices",first)
         workspace.detail.tabs.setCurrentIndex(1)
         assert workspace.detail.tabs.currentWidget().findChild(QTableWidget).rowCount()==1
+        workspace.navigate("requests")
+        workspace.open_record("requests",fault)
+        record = inventory.get("requests",fault)
+        if role=="engineer":
+            assert record["priority"] is None and record["due_at"] is None
+            commit("claim_request",record)
+            dialog = Editor(window,inventory,"triage_request",inventory.get("requests",fault),
+                            {"priority":"high","due_at":now+timedelta(days=2)})
+            assert dialog.fields["due_at"].calendarPopup() and dialog.date_switches["due_at"].isChecked()
+            dialog.save()
+            assert dialog.result_ref and inventory.get("requests",fault)["due_at"]==now+timedelta(days=2)
+            dialog = Editor(window,inventory,"triage_request",inventory.get("requests",fault))
+            dialog.date_switches["due_at"].setChecked(False)
+            dialog.save()
+            assert dialog.result_ref and inventory.get("requests",fault)["due_at"] is None
+            commit("start_request",inventory.get("requests",fault))
+            commit("add_work_log",initial=dict(request_id=fault,duration_minutes="8",description="Заменён кабель",result="Связь восстановлена"))
+            commit("close_request",inventory.get("requests",fault),{"resolution":"Связь восстановлена"})
+        else:
+            assert record["status"]=="closed" and record["resolution"]=="Связь восстановлена" and record["priority"]=="high"
+            workspace.navigate("overview")
+            counts,tickets,plans = inventory.overview()
+            assert counts["open"]>=len(tickets)
+            assert all(p["planned_at"]>=now for p in plans)
+            assert [p["planned_at"] for p in plans]==sorted(p["planned_at"] for p in plans)
+            assert all(isinstance(t["overdue"],bool) for t in tickets)
+            click(next(b for b in workspace.base_page.findChildren(QPushButton) if b.text().endswith("Открытые заявки")))
+            assert workspace.base_page.filter.currentData()=="open"
+            workspace.navigate("reports")
+            assert workspace.base_page.save_csv.isEnabled()
+    window.show_login()
+    login(employee_login,employee_password)
+    workspace = window.centralWidget()
+    click(workspace.nav_buttons["my_requests"])
+    assert workspace.base_page.findChild(QTableWidget).item(0,2).text()=="Закрыта"
     window.close()
-    print("OK: Qt login, roles, inventory search, guided ports, IP, ticket lifecycle, history, CSV")
+    print("OK: Qt login, four roles, stock filter, calendar, ports, IP, employee ticket to closure, history, CSV")
 
 
 if __name__ == "__main__":

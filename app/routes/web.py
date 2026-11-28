@@ -4,13 +4,13 @@ import secrets
 from datetime import datetime
 from uuid import uuid4
 
-from flask import Blueprint, Response, abort, flash, g, redirect, render_template, request, session, url_for
-from werkzeug.security import check_password_hash, generate_password_hash
+from flask import Blueprint, Response, abort, current_app, flash, g, redirect, render_template, request, session, url_for
+from werkzeug.security import generate_password_hash
 from app.config import timezone
 from app.queries.catalog import ACTIONS, ADMIN_SCREENS, ENUMS, LABELS, LOOKUPS, SCREENS
 from app.queries.reports import REPORTS, period
 from app.queries.details import history_fields, references
-from app.services.database import change, rows
+from app.services.database import change, rows, sign_in
 from app.services.permissions import ACTION_SCREEN, allowed_for
 
 bp = Blueprint("web", __name__)
@@ -22,10 +22,19 @@ def allowed(name, row=None):
 @bp.route("/login", methods=["GET","POST"])
 def login():
     if request.method=="POST":
-        users = rows("SELECT * FROM api.authenticate(%s)", (request.form.get("username",""),))
-        if users and check_password_hash(users[0]["password_hash"], request.form.get("password","")):
+        token = sign_in(request.form.get("username",""),request.form.get("password",""),current_app.config["DATABASE"])
+        if token:
+            if session.get("db_token"):
+                rows("SELECT api.sign_out()")
             session.clear()
-            session.update(uid=users[0]["id"], csrf=secrets.token_urlsafe(32))
+            session.update(db_token=str(token), csrf=secrets.token_urlsafe(32))
+            identity = rows("SELECT role_code FROM api.session_user_info()")
+            if not identity or identity[0]["role_code"]=="employee":
+                rows("SELECT api.sign_out()")
+                session.pop("db_token")
+                flash("Для подачи и просмотра своих заявок откройте настольное приложение NetInfra."
+                      if identity else "Сеанс завершён. Войдите снова.")
+                return redirect(url_for("web.login"))
             return redirect(url_for("web.home"))
         flash("Проверьте логин и пароль.", "error")
     return render_template("login.html",title="Вход")
@@ -33,6 +42,7 @@ def login():
 
 @bp.post("/logout")
 def logout():
+    rows("SELECT api.sign_out()")
     session.clear()
     return redirect(url_for("web.login"))
 
@@ -87,7 +97,7 @@ def choices(key, action=""):
     view, label, where = LOOKUPS[key]
     params = []
     if key=="responsible_user_id" and "maintenance_task" in action:
-        where += " AND role_code<>'observer'"
+        where += " AND role_code IN ('admin','engineer')"
         if g.user["role_code"]!="admin":
             where += " AND id=%s"
             params.append(g.user["id"])

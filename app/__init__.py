@@ -29,12 +29,12 @@ def create_app(config=None):
             if not token or not hmac.compare_digest(token.encode(), request.form.get("csrf", "").encode()):
                 abort(400, "Срок действия формы истёк. Обновите страницу.")
         session.setdefault("csrf", secrets.token_urlsafe(32))
-        if session.get("uid"):
-            result = rows("SELECT * FROM report.v_users WHERE id=%s AND is_active", (session["uid"],))
+        if session.get("db_token"):
+            result = rows("SELECT * FROM api.session_user_info()")
             if result:
                 g.user = result[0]
             else:
-                session.pop("uid", None)
+                session.pop("db_token", None)
         if not g.user and request.endpoint != "web.login":
             return redirect(url_for("web.login"))
 

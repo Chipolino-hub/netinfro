@@ -1,10 +1,11 @@
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-    QLineEdit, QMainWindow, QSplitter, QStackedWidget,
+    QFormLayout, QLineEdit, QMainWindow, QSplitter, QStackedWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
@@ -20,6 +21,7 @@ NAVIGATION = (
     ("overview","Обзор"),("devices","Оборудование"),("network","Сеть"),
     ("requests","Заявки"),("plans","Обслуживание"),("reports","Отчёты"),("admin","Справочники"),
 )
+EMPLOYEE_NAVIGATION = (("report_fault","Сообщить о неисправности"),("my_requests","Мои заявки"))
 GROUPS = {
     "network": ("interfaces", *NETWORK[1:]),
     "requests": ("requests","works"),
@@ -114,7 +116,8 @@ class Workspace(QWidget):
         nav_layout = QHBoxLayout(self.nav)
         nav_layout.setContentsMargins(19,6,19,6)
         self.nav_buttons = {}
-        for key,text in NAVIGATION:
+        navigation = EMPLOYEE_NAVIGATION if inventory.user["role_code"]=="employee" else NAVIGATION
+        for key,text in navigation:
             if key=="admin" and inventory.user["role_code"]!="admin":
                 continue
             link = button(text,lambda checked=False,k=key:self.navigate(k),"nav")
@@ -133,7 +136,7 @@ class Workspace(QWidget):
         self.notice_timer = QTimer(self)
         self.notice_timer.setSingleShot(True)
         self.notice_timer.timeout.connect(self.notice.hide)
-        self.navigate("overview")
+        self.navigate(navigation[0][0])
 
     def flash(self,text,error=False):
         self.notice.setProperty("role","problem" if error else "success")
@@ -144,8 +147,15 @@ class Workspace(QWidget):
         self.notice_timer.start(9500 if error else 4500)
 
     def navigate(self,section,tech_filter=None):
+        if section not in self.nav_buttons:
+            self.flash("Раздел недоступен для текущей роли.",True)
+            return
         try:
-            if section=="overview":
+            if section=="report_fault":
+                page = FaultForm(self)
+            elif section=="my_requests":
+                page = MyRequests(self)
+            elif section=="overview":
                 page = self.overview()
             elif section=="reports":
                 page = Reports(self)
@@ -173,11 +183,13 @@ class Workspace(QWidget):
         layout.addWidget(label("Состояние инфраструктуры","heading"))
         tiles = QHBoxLayout()
         tiles.setSpacing(12)
+        request_tile = ("open","Открытые заявки","requests","open") if self.inventory.user["role_code"]=="observer" else (
+            "mine","Мои открытые заявки","requests","mine")
         for key,title,section,tech_filter in [
-            ("devices","В эксплуатации","devices",None),
+            ("devices","В эксплуатации","devices","in_service"),
             ("connections","Соединения","network","connections"),
             ("overdue","Просроченные заявки","requests","overdue"),
-            ("mine","Мои открытые заявки","requests","mine"),
+            request_tile,
         ]:
             tile = button(f"{counts[key]}\n{title}",lambda checked=False,s=section,f=tech_filter:self.navigate(s,f),
                           "metricAlert" if key=="overdue" and counts[key] else "metric")
@@ -185,14 +197,14 @@ class Workspace(QWidget):
         layout.addLayout(tiles)
         queues = QSplitter(Qt.Orientation.Vertical)
         for title,section,columns,records in [
-            ("Открытые заявки","requests","title inventory_number status priority assignee due_at",tickets),
-            ("Плановое обслуживание","plans","work_type inventory_number planned_at responsible status",plans),
+            ("Открытые заявки","requests","title inventory_number status priority assignee due_at overdue",tickets),
+            ("Ближайшее обслуживание","plans","work_type inventory_number planned_at responsible status",plans),
         ]:
             group,body = panel()
             top = QHBoxLayout()
             top.addWidget(label(title,"section"))
             top.addStretch()
-            top.addWidget(button("Открыть список",lambda checked=False,k=section:self.navigate(k)))
+            top.addWidget(button("Открыть список",lambda checked=False,k=section:self.navigate(k,"open" if k=="requests" else None)))
             body.addLayout(top)
             if records:
                 view = table(columns.split(),records,lambda item,k=section:self.open_record(k,item["id"]))
@@ -307,6 +319,7 @@ class Catalog(QWidget):
         self.filter.blockSignals(True)
         self.filter.clear()
         for title,key in [("Все записи","")] + {
+            "devices":[("В эксплуатации","in_service")],
             "requests":[("Открытые","open"),("Просроченные","overdue"),("Мои открытые","mine")],
             "interfaces":[("Свободные порты","free")],
         }.get(section,[]):
@@ -348,6 +361,79 @@ class Catalog(QWidget):
             open_selected.setEnabled(False)
             view.itemSelectionChanged.connect(lambda:open_selected.setEnabled(view.currentRow()>=0))
             self.table_box.addWidget(open_selected,0,Qt.AlignmentFlag.AlignLeft)
+
+
+class FaultForm(QWidget):
+    def __init__(self,workspace):
+        super().__init__()
+        self.workspace = workspace
+        self.submission = str(uuid4())
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(23,20,23,18)
+        layout.addWidget(label("Сообщить о неисправности","heading"))
+        group,body = panel()
+        form = QFormLayout()
+        self.device = QComboBox()
+        self.device.addItem("Выберите оборудование",None)
+        for ident,name in workspace.inventory.choices("device_id","report_fault"):
+            self.device.addItem(name,ident)
+        self.subject = QLineEdit()
+        self.description = QTextEdit()
+        self.description.setAcceptRichText(False)
+        form.addRow("Оборудование",self.device)
+        form.addRow("Тема",self.subject)
+        form.addRow("Описание",self.description)
+        body.addLayout(form)
+        self.submit = button("Отправить заявку",self.send,"primary")
+        body.addWidget(self.submit,0,Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(group)
+        layout.addStretch()
+
+    def send(self):
+        values = dict(device_id=self.device.currentData(),title=self.subject.text(),description=self.description.toPlainText())
+        try:
+            _,ident = self.workspace.inventory.save("report_fault",None,values,self.submission)
+        except (psycopg.Error,ValueError,KeyError) as exc:
+            message(self.workspace,exc)
+            return
+        self.workspace.navigate("my_requests")
+        self.workspace.flash(f"Заявка № {ident} передана в ИТ.")
+
+
+class MyRequests(QWidget):
+    def __init__(self,workspace):
+        super().__init__()
+        self.workspace = workspace
+        self.page = 0
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(23,20,23,18)
+        heading = QHBoxLayout()
+        heading.addWidget(label("Мои заявки","heading"))
+        heading.addStretch()
+        heading.addWidget(button("Обновить",lambda:self.load(0)))
+        layout.addLayout(heading)
+        self.box = QVBoxLayout()
+        layout.addLayout(self.box,1)
+        footer = QHBoxLayout()
+        self.previous = button("Назад",lambda:self.load(self.page-1))
+        self.next = button("Далее",lambda:self.load(self.page+1))
+        footer.addStretch()
+        footer.addWidget(self.previous)
+        footer.addWidget(self.next)
+        layout.addLayout(footer)
+        self.load(0)
+
+    def load(self,page):
+        try:
+            records = self.workspace.inventory.my_requests(page,PAGE_SIZE)
+        except psycopg.Error as exc:
+            message(self.workspace,exc)
+            return
+        self.page = page
+        self.previous.setEnabled(page>0)
+        self.next.setEnabled(len(records)>PAGE_SIZE)
+        columns = "id title status inventory_number created_at description".split()
+        replace(self.box,table(columns,records[:PAGE_SIZE]) if records else label("Заявок пока нет.","soft"))
 
 
 class Reports(QWidget):
@@ -422,7 +508,10 @@ class MainWindow(QMainWindow):
         self.show_login()
 
     def show_login(self):
-        self.inventory.user = None
+        try:
+            self.inventory.logout()
+        except psycopg.OperationalError:
+            pass  # Local credentials are cleared even when PostgreSQL is offline.
         if isinstance(self.centralWidget(),Workspace):
             self.workspace_size = self.size()
         self.setCentralWidget(Login(self))

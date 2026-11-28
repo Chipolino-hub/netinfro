@@ -3,13 +3,13 @@ from datetime import date, datetime
 from uuid import uuid4
 
 import psycopg
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import generate_password_hash
 
 from app.config import database_config, timezone
 from app.queries.catalog import ACTIONS, CODES, ENUMS, LABELS, LOOKUPS, SCREENS
 from app.queries.details import history_fields, references
 from app.queries.reports import REPORTS
-from app.services.database import change, rows
+from app.services.database import change, rows, sign_in
 from app.services.permissions import ACTION_SCREEN, allowed_for
 
 
@@ -83,19 +83,28 @@ class Inventory:
     def __init__(self, database=None):
         self.database = database
         self.user = None
+        self.token = None
 
     def read(self, sql, args=()):
-        return rows(sql, args, config=database_config(database=self.database))
+        return rows(sql, args, config=database_config(database=self.database), token=self.token)
 
     def login(self, username, password):
-        self.user = None
-        match = self.read("SELECT * FROM api.authenticate(%s)", (username,))
-        if not match or not check_password_hash(match[0]["password_hash"], password):
-            return False
-        self.user = self.get("users", match[0]["id"])
-        if not self.user or not self.user["is_active"]:
-            self.user = None
+        self.logout()
+        self.token = sign_in(username,password,database_config(database=self.database))
+        match = self.read("SELECT * FROM api.session_user_info()") if self.token else []
+        self.user = match[0] if match else None
         return self.user is not None
+
+    def logout(self):
+        try:
+            if self.token:
+                self.read("SELECT api.sign_out()")
+        finally:
+            self.user = self.token = None
+
+    def my_requests(self, page, size):
+        return self.read("""SELECT * FROM report.v_my_requests
+            ORDER BY id DESC LIMIT %s OFFSET %s""", (size+1,page*size))
 
     def allowed(self, action, record=None):
         return self.user is not None and allowed_for(self.user, action, record)
@@ -110,12 +119,13 @@ class Inventory:
           (SELECT count(*) FROM report.v_device_inventory WHERE lifecycle_status='in_service') AS devices,
           (SELECT count(*) FROM report.v_active_connections) AS connections,
           (SELECT count(*) FROM report.v_request_list WHERE overdue) AS overdue,
+          (SELECT count(*) FROM report.v_request_list WHERE is_open) AS open,
           (SELECT count(*) FROM report.v_request_list WHERE is_open AND assigned_to=%s) AS mine
         """, (self.user["id"],))[0]
-        tickets = self.read("""SELECT id,title,inventory_number,status,priority,assignee,due_at
+        tickets = self.read("""SELECT id,title,inventory_number,status,priority,assignee,due_at,overdue
             FROM report.v_request_list WHERE is_open ORDER BY overdue DESC,due_at NULLS LAST,id LIMIT 8""")
         plans = self.read("""SELECT id,work_type,inventory_number,planned_at,responsible,status
-            FROM report.v_maintenance_schedule WHERE status NOT IN ('closed','cancelled')
+            FROM report.v_maintenance_schedule WHERE planned_at>=now() AND status NOT IN ('closed','cancelled')
             ORDER BY planned_at,id LIMIT 8""")
         return counts, tickets, plans
 
@@ -133,7 +143,9 @@ class Inventory:
                 terms.append("id::text=%s")
                 args.append(search.removeprefix("№").strip())
             clauses.append("("+" OR ".join(terms)+")")
-        if section == "requests" and filter_name == "mine":
+        if section == "devices" and filter_name == "in_service":
+            clauses.append("lifecycle_status='in_service'")
+        elif section == "requests" and filter_name == "mine":
             clauses.append("assigned_to=%s AND is_open")
             args.append(self.user["id"])
         elif section == "requests" and filter_name == "overdue":
@@ -178,6 +190,9 @@ class Inventory:
         return references(entry, self.read)
 
     def choices(self, field, action):
+        if action == "report_fault" and field == "device_id":
+            return [(r["id"], f"{r['inventory_number']} · {r['name']}") for r in self.read(
+                "SELECT * FROM report.v_employee_devices ORDER BY inventory_number,id")]
         if field in ENUMS:
             if field == "is_active":
                 return [("true","Да"),("false","Нет")]
@@ -185,7 +200,7 @@ class Inventory:
         view, label, where = LOOKUPS[field]
         params = []
         if field == "responsible_user_id" and "maintenance_task" in action:
-            where += " AND role_code<>'observer'"
+            where += " AND role_code IN ('admin','engineer')"
             if self.user["role_code"] != "admin":
                 where += " AND id=%s"
                 params.append(self.user["id"])
@@ -196,9 +211,10 @@ class Inventory:
             f"SELECT id,{label} AS label FROM report.{view} WHERE {where} ORDER BY label,id", params)]
 
     def save(self, action, record, values, submission_key):
-        active_user = self.get("users", self.user["id"]) if self.user else None
-        if not active_user or not active_user["is_active"] or not allowed_for(active_user, action):
+        session = self.read("SELECT * FROM api.session_user_info()") if self.user else []
+        if not session or not allowed_for(session[0], action):
             raise AccessError("У текущей роли нет прав на эту операцию.")
+        active_user = session[0]
         if record and not allowed_for(active_user, action, record):
             raise AccessError("Операция недоступна для этой записи.")
         payload = {}
@@ -221,10 +237,10 @@ class Inventory:
         if action == "add_work_log":
             request = self.get("requests", payload["request_id"])
             payload["expected_version"] = values.get("request_version", request["row_version"] if request else None)
-        if action == "create_request":
+        if action in ("create_request","report_fault"):
             payload["submission_key"] = submission_key or str(uuid4())
         result = change(action, active_user["id"], payload, record["id"] if record else None,
-                        config=database_config(database=self.database))
+                        config=database_config(database=self.database), token=self.token)
         target = "requests" if action == "start_maintenance_task" else ACTION_SCREEN[action]
         return target, None if action in ("disconnect_link","release_ip") else result
 
