@@ -44,3 +44,21 @@ QTabBar::tab { background: #e0e9df; padding: 8px 12px; border-bottom: 2px solid 
 QTabBar::tab:selected { background: #fcfdf9; border-bottom-color: #307c62; font-weight: 600; }
 QScrollArea { background: transparent; }
 QSplitter::handle { background: #d3ded1; height: 5px; }
+QFrame#dialogHeader {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #142e2b, stop:1 #254e43);
+    border-bottom: 3px solid #99cba4;
+}
+QLabel[role="dialogContext"] { color: #b7dacb; font-size: 13px; font-weight: 600; }
+QLabel[role="dialogTitle"] { color: #f5faf3; font-size: 23px; font-weight: 600; }
+QWidget#editorBody { background: #f8faf6; }
+QLabel[role="recordSubject"] { color: #2e5144; font-weight: 600; padding: 2px 0 5px; }
+QLabel[role="dialogHint"] { color: #38564a; padding: 2px 0 6px; }
+QLabel[role="formError"] { color: #883e2c; background: #faeae3; padding: 9px 22px; }
+QFrame#dialogFooter { background: #eaf0e8; border-top: 1px solid #cddacf; }
+QFrame#demoPanel { background: #edf3eb; border: 1px solid #d6e2d3; border-radius: 6px; }
+QPushButton[role="demoRole"] { background: #fbfdf8; border: 1px solid #bfcebf; color: #284a3a; padding: 5px 8px; }
+QPushButton[role="demoRole"]:hover { background: #dcebd7; border-color: #709b79; }
+QPushButton[role="danger"] { background: #964935; border-color: #853d2c; color: white; }
+QPushButton[role="danger"]:hover { background: #813b2c; }
+QDateTimeEdit { background: #fcfdf9; border: 1px solid #aebdb0; border-radius: 5px; padding: 6px 9px; }
+QDateTimeEdit:disabled { background: #e9eee6; color: #65766b; }

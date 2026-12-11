@@ -5,12 +5,11 @@ from datetime import datetime
 from uuid import uuid4
 
 from flask import Blueprint, Response, abort, current_app, flash, g, redirect, render_template, request, session, url_for
-from werkzeug.security import generate_password_hash
 from app.config import timezone
 from app.queries.catalog import ACTIONS, ADMIN_SCREENS, ENUMS, LABELS, LOOKUPS, SCREENS
 from app.queries.reports import REPORTS, period
 from app.queries.details import history_fields, references
-from app.services.database import change, rows, sign_in
+from app.services.database import change, new_password_hash, rows, sign_in
 from app.services.permissions import ACTION_SCREEN, allowed_for
 
 bp = Blueprint("web", __name__)
@@ -87,7 +86,7 @@ FILTERS = {"devices":{"location_id":"%s::bigint=ANY(ancestors)", "device_type_id
            "plans":{"overdue":"overdue=%s::boolean","responsible_user_id":"responsible_user_id=%s::bigint"}}
 
 
-def choices(key, action=""):
+def choices(key, action="", current=None):
     if key in ENUMS:
         return [(v, v if v not in ("true","false") else ("Да" if v=="true" else "Нет")) for v in ENUMS[key].split()]
     if key=="status":
@@ -104,6 +103,9 @@ def choices(key, action=""):
     if key=="request_id" and g.user["role_code"]!="admin":
         where += " AND assigned_to=%s"
         params.append(g.user["id"])
+    if current is not None and key in ("model_id","manufacturer_id","device_type_id","parent_id"):
+        where = f"({where}) OR id=%s"
+        params.append(current)
     value = "id::text || ':' || row_version" if key=="request_id" and action=="add_work_log" else "id"
     return [(r["value"],r["label"]) for r in rows(f"SELECT {value} AS value,{label} AS label FROM report.{view} WHERE {where} ORDER BY label,id", params)]
 
@@ -209,7 +211,10 @@ def action(name,ident):
                 except ValueError:
                     abort(400, "Проверьте дату и время.")
             if key=="password":
-                payload["password_hash"] = generate_password_hash(value)
+                try:
+                    payload["password_hash"] = new_password_hash(value)
+                except ValueError as exc:
+                    return action_form(name,row,str(exc)),400
             else:
                 payload[key] = value or None
         payload["expected_version"] = request.form.get("expected_version") or None
@@ -249,7 +254,7 @@ def action_form(name,row,error=None):
     for field in fields:
         key = field.rstrip("?")
         value = submitted.get(key,row.get(key,"")) if key!="password" else ""
-        options = choices(key,name) if key in ENUMS or key in LOOKUPS else None
+        options = choices(key,name,row.get(key)) if key in ENUMS or key in LOOKUPS else None
         if key=="request_id" and value and options and ":" not in str(value):
             value = next((v for v,_ in options if str(v).split(":")[0]==str(value)), "")
         if isinstance(value, bool):

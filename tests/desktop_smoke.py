@@ -5,12 +5,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtTest import QTest
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDateTimeEdit, QPushButton, QTableWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtWidgets import QApplication, QDateTimeEdit, QPushButton, QTableWidget
 
 from desktop.data import Inventory, export_csv
 from app.config import timezone
-from desktop.dialogs import Editor
+from desktop.dialogs import Editor, LoginSettings, Registration
 from desktop.window import Login, MainWindow, Workspace, make_application
 
 
@@ -22,6 +23,10 @@ class TestInventory(Inventory):
 
 def run():
     app = make_application()
+    if app.platformName()=="offscreen" and os.name=="nt":
+        fonts = Path(os.environ["WINDIR"])/"Fonts"
+        for name in ("segoeui.ttf","seguisb.ttf","segoeuib.ttf"):
+            assert QFontDatabase.addApplicationFont(str(fonts/name))>=0
     window = MainWindow(TestInventory())
     window.show()
     folder = Path(".local/desktop-preview")
@@ -46,6 +51,8 @@ def run():
         dialog = Editor(window,window.inventory,action,record,initial)
         dialog.show()
         app.processEvents()
+        if action=="close_request" and not fail:
+            dialog.grab().save(str(folder/"close_request.png"))
         click(dialog.submit)
         if fail:
             assert dialog.result_ref is None and dialog.message.text()
@@ -54,7 +61,30 @@ def run():
         assert dialog.result_ref is not None,(action,dialog.message.text())
         return dialog.result_ref[1]
 
+    tag = uuid4().hex[:10]
+    employee_login, employee_password = f"qt-{tag}",uuid4().hex
+    page = window.centralWidget()
+    app.processEvents()
+    assert page.demo_panel.isVisible()
     screenshot("login")
+    def fill_registration():
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog,Registration)
+        dialog.login.setText(employee_login)
+        dialog.person.setText("Сотрудник Qt")
+        dialog.password.setText(employee_password)
+        dialog.repeat.setText(employee_password)
+        dialog.save()
+    QTimer.singleShot(0,fill_registration)
+    click(page.register_button)
+    assert page.username.text()==employee_login and "создана" in page.notice.text()
+    for role in ("employee","engineer","observer","admin"):
+        page = window.centralWidget()
+        click(page.demo_buttons[role])
+        assert isinstance(window.centralWidget(),Workspace) and window.inventory.demonstration
+        assert window.inventory.user["role_code"]==role
+        window.show_login()
+        app.processEvents()
     login("admin","неверный пароль")
     assert isinstance(window.centralWidget(),Login)
     assert "Проверьте" in window.centralWidget().notice.text()
@@ -64,10 +94,21 @@ def run():
     screenshot("overview")
     inventory = window.inventory
     sample = inventory.read("SELECT * FROM report.v_device_inventory ORDER BY id LIMIT 1")[0]
-    tag = uuid4().hex[:10]
-    employee_login, employee_password = f"qt-{tag}",uuid4().hex
-    inventory.save("create_user",None,dict(username=employee_login,full_name="Сотрудник Qt",
-                   role_code="employee",password=employee_password),None)
+    def turn_off_quick_login():
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog,LoginSettings)
+        dialog.switch.setChecked(False)
+        dialog.accept()
+    QTimer.singleShot(0,turn_off_quick_login)
+    workspace.login_settings()
+    try:
+        window.show_login()
+        app.processEvents()
+        assert not window.centralWidget().demo_panel.isVisible()
+        login("admin",os.environ["DEMO_ADMIN_PASSWORD"])
+        workspace = window.centralWidget()
+    finally:
+        inventory.set_demo_enabled(True)
     dataset = dict(model_id=sample["model_id"],location_id=sample["location_id"],
                    responsible_user_id=sample["responsible_user_id"],lifecycle_status="in_service",technical_condition="operational")
     first = commit("register_device",initial=dict(dataset,inventory_number=f"QT-{tag}",name="Коммутатор лаборатории"))
@@ -77,6 +118,8 @@ def run():
     assert workspace.base_page.filter.currentData()=="in_service"
     assert not inventory.listing("devices",f"STOCK-{tag}",0,"in_service")
     assert inventory.listing("devices",f"STOCK-{tag}",0,"")[0]["id"]==stock
+    assert inventory.listing("devices",f"STOCK-{tag}",0,"stock")[0]["id"]==stock
+    assert inventory.listing("devices",sample["location"],0,"operational")
     now = datetime.now(timezone()).replace(second=0,microsecond=0)
     plan = Editor(window,inventory,"create_maintenance_task",initial=dict(device_id=first,work_type="Осмотр",
                   description=tag,responsible_user_id=sample["responsible_user_id"],planned_at=now+timedelta(days=1)))
@@ -129,7 +172,16 @@ def run():
     commit("claim_request",inventory.get("requests",request))
     commit("start_request",inventory.get("requests",request))
     commit("close_request",inventory.get("requests",request),{"resolution":"Проверено"},fail=True)
-    commit("add_work_log",initial={"request_id":request,"duration_minutes":"12","description":"Сверена маркировка","result":"Готово"})
+    target = inventory.read("SELECT id,row_version FROM report.v_request_list WHERE status='in_progress' AND id<>%s ORDER BY id LIMIT 1",(request,))[0]
+    dialog = Editor(window,inventory,"add_work_log",initial={"request_id":target["id"],
+                    "request_version":target["row_version"],"duration_minutes":"12","description":"Сверена маркировка","result":"Готово"})
+    picker = dialog.fields["request_id"]
+    picker.setCurrentIndex(picker.findData(request))
+    stale = Editor(window,inventory,"add_work_log",initial=dict(request_id=request,duration_minutes="2",description="Повтор",result="Готово"))
+    dialog.save()
+    assert dialog.result_ref and inventory.get("works",dialog.result_ref[1])["request_id"]==request
+    stale.save()
+    assert stale.result_ref is None and "уже изменена" in stale.message.text()
     workspace.open_record("requests",request)
     screenshot("request")
     commit("close_request",inventory.get("requests",request),{"resolution":"Выполнено"})
@@ -137,7 +189,18 @@ def run():
     assert inventory.get("requests",request)["status"]=="closed"
     workspace.open_record("requests",request)
     workspace.detail.tabs.setCurrentIndex(2)
-    assert workspace.detail.tabs.currentWidget().findChild(QTableWidget).rowCount()>4
+    history = workspace.detail.tabs.currentWidget().findChild(QTableWidget)
+    assert history.rowCount()>4
+    captured = []
+    def inspect_event():
+        event = QApplication.activeModalWidget()
+        grid = event.findChild(QTableWidget)
+        captured.append([grid.horizontalHeaderItem(i).text() for i in range(grid.columnCount())] if grid else [])
+        event.grab().save(str(folder/"history.png"))
+        event.accept()
+    QTimer.singleShot(0,inspect_event)
+    history.cellDoubleClicked.emit(0,0)
+    assert captured==[["Поле","Было","Стало"]]
     workspace.navigate("reports")
     workspace.base_page.report.setCurrentIndex(workspace.base_page.report.findData("summary"))
     report = workspace.base_page
@@ -149,7 +212,7 @@ def run():
     assert set(workspace.nav_buttons)=={"report_fault","my_requests"}
     form = workspace.base_page
     form.device.setCurrentIndex(form.device.findData(first))
-    form.subject.setText("Пропала связь "+tag)
+    form.subject.setText("Пропала связь на рабочем месте")
     form.description.setPlainText("На рабочем месте недоступна сеть.")
     click(form.submit)
     assert workspace.section=="my_requests"
@@ -201,6 +264,14 @@ def run():
     workspace = window.centralWidget()
     click(workspace.nav_buttons["my_requests"])
     assert workspace.base_page.findChild(QTableWidget).item(0,2).text()=="Закрыта"
+    inventory.read("SELECT api.sign_out()")
+    workspace.base_page.load(0)
+    for _ in range(60):
+        if isinstance(window.centralWidget(),Login) and window.centralWidget().notice.isVisible():
+            break
+        QTest.qWait(50)
+    page = window.centralWidget()
+    assert isinstance(page,Login) and "Сеанс завершён" in page.notice.text() and page.notice.isVisible(), (type(page),page.notice.text())
     window.close()
     print("OK: Qt login, four roles, stock filter, calendar, ports, IP, employee ticket to closure, history, CSV")
 

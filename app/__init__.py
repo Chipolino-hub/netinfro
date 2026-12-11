@@ -56,6 +56,9 @@ def create_app(config=None):
     @app.errorhandler(psycopg.Error)
     def database_error(exc):
         state = exc.sqlstate or ""
+        if state=="28000" and session.get("db_token"):
+            session.clear()
+            return redirect(url_for("web.login"))
         messages = {"23505":"Такая запись уже существует или ресурс занят.", "23P01":"Действующие подсети пересекаются.",
                     "23503":"Связанная запись отсутствует или ещё используется.", "23514":"Проверьте допустимые значения полей.",
                     "23502":"Заполните обязательные поля.", "P0002":"Запись не найдена.", "42501":"Недостаточно прав.",

@@ -31,4 +31,14 @@ def allowed_for(user, name, row=None):
         return False
     if ACTION_SCREEN[name]=="devices" and row["lifecycle_status"]=="retired":
         return False
+    if name=="update_work_log":
+        if row["request_status"] in ("closed","cancelled"):
+            return False
+        return role=="admin" or row["performed_by"]==row["assigned_to"]==user["id"]
+    if ACTION_SCREEN[name]=="interfaces" and row["lifecycle_status"]=="retired":
+        return False
+    if name=="archive_interface" and row["is_archived"]:
+        return False
+    if name=="deactivate_subnet" and not row["is_active"]:
+        return False
     return True

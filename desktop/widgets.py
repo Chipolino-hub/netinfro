@@ -1,13 +1,14 @@
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import QPointF, Qt, QRectF
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from app.queries.catalog import LABELS
 
-EXTRA_LABELS = {"port_status":"Статус порта", "peer":"Другой конец", "summary":"Изменения"}
+EXTRA_LABELS = {"port_status":"Статус порта", "peer":"Другой конец", "summary":"Изменения",
+                "field":"Поле", "old":"Было", "new":"Стало"}
 from desktop.data import display
 
 
@@ -35,6 +36,41 @@ def panel():
     layout.setContentsMargins(18, 15, 18, 16)
     layout.setSpacing(10)
     return widget, layout
+
+
+class CircuitMark(QWidget):
+    """Network traces drawn at the display's native scale."""
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(104,62)
+
+    def paintEvent(self,event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for offset,color in ((0,"#57897d"),(12,"#b6e4a5"),(24,"#6fb9a2")):
+            points = [QPointF(5,12+offset),QPointF(35-offset/2,12+offset),
+                      QPointF(53-offset/2,30+offset),QPointF(92,30+offset)]
+            painter.setPen(QPen(QColor(color),1.6))
+            painter.drawPolyline(points)
+            for point in (points[0],points[-1]):
+                painter.setBrush(QColor("#163d36"))
+                painter.drawEllipse(point,3,3)
+
+
+def dialog_header(title,context):
+    header = QFrame()
+    header.setObjectName("dialogHeader")
+    row = QHBoxLayout(header)
+    row.setContentsMargins(23,14,20,14)
+    column = QVBoxLayout()
+    column.setSpacing(3)
+    column.addWidget(label(context,"dialogContext"))
+    heading = label(title,"dialogTitle")
+    heading.setWordWrap(True)
+    column.addWidget(heading)
+    row.addLayout(column,1)
+    row.addWidget(CircuitMark())
+    return header
 
 
 def table(columns, records, open_row=None):

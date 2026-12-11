@@ -12,7 +12,8 @@ from app import create_app
 from app.config import database_config
 from app.queries.catalog import SCREENS
 from app.queries.reports import REPORTS
-from app.services.database import call, change, rows, sign_in
+from app.services.database import call, change, new_password_hash, rows, sign_in
+from app.services.permissions import allowed_for
 from desktop.data import AccessError, Inventory
 
 TEST_DB = "netinfra_test"
@@ -126,6 +127,37 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(linked,self.run_op("start_maintenance_task",{"expected_version":1},task))
         self.refused(lambda:self.run_op("cancel_maintenance_task",{"expected_version":1,"reason":"Изменение"},task),["P0001"])
 
+    def test_waiting_requires_a_reason_and_preserves_version_on_failure(self):
+        req,_ = self.make_request()
+        call(self.conn,"claim_request",self.engineer,{"expected_version":1},req)
+        call(self.conn,"start_request",self.engineer,{"expected_version":2},req)
+        for reason in (None," ","\t\r\n"):
+            self.refused(lambda:self.run_op("pause_request",dict(expected_version=3,reason=reason),req),["P0001"])
+        self.run_op("pause_request",dict(expected_version=3,reason="Ожидаем запасной порт"),req)
+        self.assertEqual(one(self.conn,"SELECT status FROM report.v_request_list WHERE id=%s",(req,)),"waiting")
+        self.assertEqual(one(self.conn,"SELECT comment FROM report.v_request_history WHERE request_id=%s ORDER BY id DESC LIMIT 1",(req,)),"Ожидаем запасной порт")
+
+    def test_plan_history_follows_device_at_time_of_event(self):
+        target = self.run_op("register_device",device_data(self.conn))
+        plan = dict(device_id=self.device,work_type="ТО",description="Осмотр",planned_at="2030-01-02",responsible_user_id=self.engineer)
+        task = self.run_op("create_maintenance_task",plan)
+        plan.update(device_id=target,expected_version=1)
+        self.run_op("update_maintenance_task",plan,task)
+        self.run_op("update_maintenance_task",dict(plan,description="Контрольный осмотр",expected_version=2),task)
+        self.run_op("start_maintenance_task",{"expected_version":3},task)
+        def events(device):
+            return self.conn.execute("""SELECT id,entity_type,action,changes FROM report.v_device_history
+                WHERE entity_type IN ('maintenance_tasks','maintenance_requests') AND entity_id=%s AND device_id=%s
+                ORDER BY id""",(task,device)).fetchall()
+        old,new = events(self.device),events(target)
+        self.assertEqual([r["action"] for r in old],["INSERT","UPDATE"])
+        self.assertEqual(old[-1]["id"],new[0]["id"])
+        self.assertEqual(len(new),4)
+        self.assertEqual(new[0]["changes"]["device_id"],[str(self.device),str(target)])
+        self.assertIn("description",new[1]["changes"])
+        self.assertIn("row_version",new[2]["changes"])
+        self.assertEqual((new[3]["entity_type"],new[3]["action"]),("maintenance_requests","INSERT"))
+
     def test_retirement_and_row_version(self):
         self.refused(lambda:self.run_op("retire_device",{"expected_version":1},self.device),["P0001"])
         self.run_op("set_device_condition",dict(expected_version=1,technical_condition="unknown"),self.device)
@@ -136,6 +168,54 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.run_op("create_request",data),req)
         self.refused(lambda:self.run_op("create_request",dict(data,title="Другая тема")),["P0001"])
         self.refused(lambda:call(self.conn,"create_request",self.engineer,data),["P0001"])
+
+    def test_submission_replay_after_triage_and_retirement(self):
+        dev = self.run_op("register_device",device_data(self.conn))
+        data = dict(device_id=dev,title="Питание",description="Нет индикации",request_type="fault",
+                    priority="normal",due_at="2026-12-10T18:00:00+05:00",submission_key=str(uuid4()))
+        req = self.run_op("create_request",data)
+        self.run_op("triage_request",dict(expected_version=1,priority="high"),req)
+        self.run_op("cancel_request",dict(expected_version=2,reason="Проверено"),req)
+        self.run_op("retire_device",dict(expected_version=1),dev)
+        self.assertEqual(self.run_op("create_request",dict(data,due_at="2026-12-10T13:00:00Z")),req)
+        self.refused(lambda:self.run_op("create_request",dict(data,priority="high",due_at=None)),["P0001"])
+        self.assertEqual(one(self.conn,"SELECT count(*) FROM core.service_requests WHERE device_id=%s",(dev,)),1)
+
+    def test_required_text_and_priority(self):
+        _,data = self.make_request()
+        data["submission_key"] = str(uuid4())
+        self.refused(lambda:self.run_op("create_request",dict(data,priority=None)),["P0001"])
+        self.refused(lambda:self.run_op("create_request",dict(data,description=" \t\n ")),["23514"])
+
+    def test_historical_plan_owner_can_be_deactivated_after_handover(self):
+        uid = self.run_op("create_user",dict(username=uuid4().hex,full_name="Исполнитель",role_code="engineer",
+                                            password_hash=new_password_hash(uuid4().hex)))
+        user = self.conn.execute("SELECT * FROM report.v_users WHERE id=%s",(uid,)).fetchone()
+        disable = lambda:self.run_op("update_user",dict(user,is_active=False),uid)
+        task = self.run_op("create_maintenance_task",dict(device_id=self.device,work_type="ТО",
+                           description="Осмотр",planned_at="2030-01-02",responsible_user_id=uid))
+        self.refused(disable,["P0001"])
+        req = self.run_op("start_maintenance_task",{"expected_version":1},task)
+        self.refused(disable,["P0001"])
+        self.run_op("assign_request",dict(expected_version=1,assigned_to=self.engineer),req)
+        disable()
+        self.assertEqual(one(self.conn,"SELECT responsible_user_id FROM core.maintenance_tasks WHERE id=%s",(task,)),uid)
+
+    def test_work_edit_permissions_follow_reassignment_and_closure(self):
+        req,_ = self.make_request()
+        call(self.conn,"claim_request",self.engineer,{"expected_version":1},req)
+        call(self.conn,"start_request",self.engineer,{"expected_version":2},req)
+        wid = call(self.conn,"add_work_log",self.engineer,dict(request_id=req,expected_version=3,duration_minutes=8,
+                        description="Проверена линия",result="Исправно"))
+        self.run_op("assign_request",dict(expected_version=4,assigned_to=self.other),req)
+        work = self.conn.execute("SELECT * FROM report.v_work WHERE id=%s",(wid,)).fetchone()
+        for uid in (self.engineer,self.other):
+            self.assertFalse(allowed_for(dict(id=uid,role_code="engineer"),"update_work_log",work))
+            edit = dict(expected_version=5,duration_minutes=10,description="Уточнение",result="Готово")
+            self.refused(lambda:call(self.conn,"update_work_log",uid,edit,wid),["42501","P0001"])
+        self.run_op("close_request",dict(expected_version=5,resolution="Завершено"),req)
+        closed = self.conn.execute("SELECT * FROM report.v_work WHERE id=%s",(wid,)).fetchone()
+        self.assertFalse(allowed_for(dict(id=self.admin,role_code="admin"),"update_work_log",closed))
 
     def test_partial_operation_rolls_back_with_history(self):
         events = one(self.conn,"SELECT count(*) FROM audit.events")
@@ -167,6 +247,27 @@ class DatabaseTests(unittest.TestCase):
 
 
 class RaceTests(unittest.TestCase):
+    def test_simultaneous_submission_returns_one_ticket(self):
+        config = database_config("runtime",TEST_DB)
+        token = sign_in("engineer",os.environ["DEMO_ENGINEER_PASSWORD"],config)
+        try:
+            actor = rows("SELECT id FROM api.session_user_info()",config=config,token=token)[0]["id"]
+            device = rows("SELECT id FROM report.v_device_inventory WHERE inventory_number='NET-001'",config=config,token=token)[0]["id"]
+            data = dict(device_id=device,title="Проверка соединения",description="Нет связи",request_type="fault",
+                        priority="normal",submission_key=str(uuid4()))
+            barrier = Barrier(2,timeout=10)
+            def submit():
+                barrier.wait()
+                return change("create_request",actor,data,config=config,token=token)
+            with ThreadPoolExecutor(2) as pool:
+                futures = [pool.submit(submit) for _ in range(2)]
+                ids = [f.result() for f in futures]
+            self.assertEqual(ids[0],ids[1])
+            self.assertEqual(rows("SELECT id FROM report.v_request_list WHERE submission_key=%s",
+                                  (data["submission_key"],),config=config,token=token),[{"id":ids[0]}])
+        finally:
+            rows("SELECT api.sign_out()",config=config,token=token)
+
     def race(self, first, second):
         barrier = Barrier(2,timeout=8)
         def worker(operation):
@@ -228,6 +329,70 @@ class EmployeeAccessTests(unittest.TestCase):
         self.addCleanup(user.logout)
         return user
 
+    def test_self_registration_input_and_hash(self):
+        user = Inventory(TEST_DB)
+        name, password = "reg-"+uuid4().hex[:18], uuid4().hex
+        person = "Анна Мария О’Коннор"
+        for login,full,secret,repeat in (("x",person,password,password),(name,"123",password,password),
+                                         (name,person,"short","short"),(name,person,password,"другой")):
+            with self.subTest(login=login,full=full), self.assertRaises(ValueError):
+                user.register(login,full,secret,repeat)
+        uid = user.register(" "+name+" ",person,password,password)
+        with self.assertRaisesRegex(ValueError,"занят"):
+            user.register(name.upper(),person,password,password)
+        self.assertTrue(user.login(name,password))
+        self.addCleanup(user.logout)
+        self.assertEqual((user.user["id"],user.user["role_code"]),(uid,"employee"))
+        with connection("migrator") as conn:
+            verifier = one(conn,"SELECT password_hash FROM core.app_users WHERE id=%s",(uid,))
+            self.assertTrue(verifier.startswith("scrypt:32768:8:1$") and password not in verifier)
+            self.assertNotEqual(verifier,new_password_hash(password))
+            event = conn.execute("""SELECT actor_id,changes FROM core.v_history
+                WHERE entity_type='app_users' AND entity_id=%s AND action='INSERT'""",(uid,)).fetchone()
+            self.assertEqual(event["actor_id"],uid)
+            self.assertNotIn("password_hash",event["changes"])
+        for login,full,digest in (("a!",person,verifier),(uuid4().hex,"123",verifier),(uuid4().hex,person,"plain")):
+            with self.assertRaises(psycopg.errors.RaiseException):
+                rows("SELECT api.register_employee(%s,%s,%s)",(login,full,digest),config=self.config)
+
+    def test_admin_can_create_manager(self):
+        name,password = uuid4().hex,uuid4().hex
+        self.admin.save("create_user",None,dict(username=name,full_name="Новый руководитель",
+                        role_code="observer",password=password),None)
+        manager = Inventory(TEST_DB)
+        self.assertTrue(manager.login(name,password))
+        self.addCleanup(manager.logout)
+        self.assertEqual(manager.user["role_code"],"observer")
+        self.assertTrue(manager.overview())
+        self.assertFalse(manager.allowed("create_user"))
+
+    def test_demo_toggle_roles_and_revocation(self):
+        initial = self.admin.demo_enabled()
+        self.addCleanup(self.admin.set_demo_enabled,initial)
+        self.admin.set_demo_enabled(True)
+        for role in ("employee","engineer","observer","admin"):
+            demo = Inventory(TEST_DB)
+            self.assertTrue(demo.quick_login(role))
+            self.assertEqual(demo.user["role_code"],role)
+            if role!="admin":
+                with self.assertRaises(AccessError):
+                    demo.set_demo_enabled(False)
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                    change("set_demo_login",demo.user["id"],{"enabled":False},config=self.config,token=demo.token)
+            demo.logout()
+        demo.quick_login("observer")
+        self.addCleanup(demo.logout)
+        self.admin.set_demo_enabled(False)
+        self.assertFalse(self.admin.demo_enabled())
+        with self.assertRaises(psycopg.errors.RaiseException):
+            rows("SELECT api.demo_sign_in('admin')",config=self.config)
+        with self.assertRaises(psycopg.errors.InvalidAuthorizationSpecification):
+            demo.overview()
+        self.admin.set_demo_enabled(True)
+        with self.assertRaises(psycopg.errors.InvalidAuthorizationSpecification):
+            demo.overview()
+        self.assertTrue(self.admin.overview())
+
     def test_ownership_and_permissions(self):
         first,second = self.employee(),self.employee()
         payload = dict(device_id=self.device,title="Заявка сотрудника",description="Нет связи")
@@ -256,8 +421,9 @@ class EmployeeAccessTests(unittest.TestCase):
                          (first.user["id"],"new",None,None))
         self.assertNotIn((first.user["id"],"Тест доступа"),self.admin.choices("assigned_to","assign_request"))
         self.admin.save("change_password",self.admin.get("users",first.user["id"]),{"password":uuid4().hex},None)
-        self.assertFalse(first.my_requests(0,20))
-        with self.assertRaises(AccessError):
+        with self.assertRaises(psycopg.errors.InvalidAuthorizationSpecification):
+            first.my_requests(0,20)
+        with self.assertRaises(psycopg.errors.InvalidAuthorizationSpecification):
             first.save("report_fault",None,payload,None)
         observer = Inventory(TEST_DB)
         self.assertTrue(observer.login("observer",os.environ["DEMO_OBSERVER_PASSWORD"]))
@@ -286,6 +452,15 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.post("/action/create_request",data={"csrf":self.token()}).status_code,403)
         self.assertEqual(self.client.post("/action/create_request").status_code,400)
         self.assertEqual(self.client.get("/list/users").status_code,403)
+
+    def test_revoked_session_requires_login_for_csv(self):
+        self.login("observer","OBSERVER")
+        with self.client.session_transaction() as sess:
+            token = sess["db_token"]
+        rows("SELECT api.sign_out()",config=database_config("runtime",TEST_DB),token=token)
+        response = self.client.get("/reports?format=csv")
+        self.assertEqual(response.status_code,302)
+        self.assertTrue(response.location.endswith("/login"))
 
     def test_address_filter_pagination(self):
         from unittest.mock import patch

@@ -20,7 +20,7 @@ def seed(conn):
     users = []
     for login, name, role, key in [
         ("engineer", "Михаил Орлов", "engineer", "ENGINEER"), ("observer", "Ирина Белова", "observer", "OBSERVER"),
-        ("engineer2", "Денис Котов", "engineer", "SECOND_ENGINEER"), ("observer2", "Ольга Соколова", "observer", "SECOND_OBSERVER")
+        ("engineer2", "Денис Котов", "engineer", "SECOND_ENGINEER")
     ]:
         users.append(create("create_user", username=login, full_name=name, role_code=role,
                             password_hash=generate_password_hash(os.environ[f"DEMO_{key}_PASSWORD"])))

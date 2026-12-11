@@ -2,16 +2,104 @@ from datetime import datetime
 from uuid import uuid4
 
 import psycopg
-from PySide6.QtCore import QDate, QTime
+from PySide6.QtCore import QDate, QLocale, QTime, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDateTimeEdit, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QScrollArea, QTextEdit,
+    QCheckBox, QComboBox, QDateTimeEdit, QDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QScrollArea, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
 from app.config import timezone
-from app.queries.catalog import ACTIONS, ENUMS, LABELS, LOOKUPS
+from app.queries.catalog import ACTIONS, ENUMS, LABELS, LOOKUPS, SCREENS
+from app.services.permissions import ACTION_SCREEN
 from desktop.data import error_text
-from desktop.widgets import button, label
+from desktop.widgets import button, dialog_header, label
+
+
+CONFIRMATIONS = {
+    "claim_request":"Вы станете исполнителем этой заявки.",
+    "start_request":"Заявка перейдёт в статус «В работе».",
+    "resume_request":"Заявка вернётся в работу из ожидания.",
+    "start_maintenance_task":"В очереди появится заявка, связанная с этим планом обслуживания.",
+    "disconnect_link":"Оба порта освободятся. Сведения о соединении сохранятся в истории.",
+    "release_ip":"Адрес освободится для нового назначения.",
+    "retire_device":"После списания карточка устройства будет доступна только для просмотра.",
+    "archive_interface":"Интерфейс станет недоступен для подключения и назначения адресов.",
+    "deactivate_subnet":"Выдача новых адресов из этой подсети прекратится.",
+}
+DESTRUCTIVE = {"disconnect_link","release_ip","retire_device","archive_interface","deactivate_subnet",
+               "cancel_maintenance_task","cancel_request"}
+
+
+class Registration(QDialog):
+    def __init__(self,parent,inventory):
+        super().__init__(parent)
+        self.inventory = inventory
+        self.setWindowTitle("Регистрация сотрудника")
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        layout.addWidget(dialog_header("Регистрация сотрудника","NetInfra  /  Учётная запись"))
+        body = QVBoxLayout()
+        body.setContentsMargins(22,12,22,18)
+        layout.addLayout(body)
+        form = QFormLayout()
+        self.login,self.person,self.password,self.repeat = (QLineEdit() for _ in range(4))
+        self.login.setPlaceholderText("Например, ivan.petrov")
+        self.person.setPlaceholderText("Иван Петров")
+        self.password.setPlaceholderText("От 10 до 128 символов")
+        for field in (self.password,self.repeat):
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+        for caption,field in (("Логин",self.login),("Имя и фамилия",self.person),
+                              ("Пароль",self.password),("Повторите пароль",self.repeat)):
+            form.addRow(caption,field)
+        body.addLayout(form)
+        self.notice = label("","error")
+        self.notice.hide()
+        self.notice.setWordWrap(True)
+        body.addWidget(self.notice)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(button("Отмена",self.reject))
+        self.submit = button("Создать учётную запись",self.save,"primary")
+        buttons.addWidget(self.submit)
+        body.addLayout(buttons)
+        self.login.setFocus()
+
+    def save(self):
+        try:
+            self.inventory.register(self.login.text(),self.person.text(),self.password.text(),self.repeat.text())
+        except (ValueError,psycopg.Error) as exc:
+            self.notice.setText(error_text(exc))
+            self.notice.show()
+            return
+        self.password.clear()
+        self.repeat.clear()
+        self.accept()
+
+
+class LoginSettings(QDialog):
+    def __init__(self,parent,inventory):
+        super().__init__(parent)
+        self.inventory = inventory
+        self.setWindowTitle("Настройки входа")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        layout.addWidget(dialog_header("Настройки входа","NetInfra  /  Администрирование"))
+        body = QVBoxLayout()
+        body.setContentsMargins(22,12,22,18)
+        layout.addLayout(body)
+        self.switch = QCheckBox("Разрешить быстрый вход для демонстрации")
+        self.switch.setChecked(inventory.demo_enabled())
+        body.addWidget(self.switch)
+        note = label("Четыре роли открывают общую учебную базу. При выключении действующие демонстрационные сеансы завершаются.","dialogHint")
+        note.setWordWrap(True)
+        body.addWidget(note)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(button("Отмена",self.reject))
+        buttons.addWidget(button("Сохранить",self.accept,"primary"))
+        body.addLayout(buttons)
+        self.resize(490,self.sizeHint().height())
 
 
 class Editor(QDialog):
@@ -24,20 +112,40 @@ class Editor(QDialog):
         self.fields = {}
         self.date_switches = {}
         self.result_ref = None
-        self.setWindowTitle(ACTIONS[action][0])
-        self.resize(590, 540)
+        self.session_error = None
+        title, specs = ACTIONS[action]
+        self.setWindowTitle(title)
+        self.setObjectName("operationDialog")
+        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint,False)
+        section = SCREENS[ACTION_SCREEN[action]].title
+        context = f"{section}  /  № {record['id']}" if record else section
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22,19,22,19)
-        layout.addWidget(label(ACTIONS[action][0],"heading"))
+        layout.setSpacing(0)
+        layout.setContentsMargins(0,0,0,0)
+        layout.addWidget(dialog_header(title,context))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         form = QWidget()
+        form.setObjectName("editorBody")
         self.form = QFormLayout(form)
+        self.form.setContentsMargins(24,18,24,16)
+        self.form.setVerticalSpacing(10)
+        self.form.setHorizontalSpacing(16)
         self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         layout.addWidget(scroll,1)
         scroll.setWidget(form)
+        if record:
+            name = record.get("title") or record.get("inventory_number") or record.get("work_type") or record.get("name")
+            if name:
+                subject = label(name,"recordSubject")
+                subject.setWordWrap(True)
+                self.form.addRow(subject)
+        if action in CONFIRMATIONS:
+            explanation = label(CONFIRMATIONS[action],"dialogHint")
+            explanation.setWordWrap(True)
+            self.form.addRow(explanation)
         if action == "connect_ports":
             self.setup_ports()
         for spec in ACTIONS[action][1].split():
@@ -45,27 +153,39 @@ class Editor(QDialog):
             if action=="connect_ports" and key in {"port_a","port_b"}:
                 continue
             self.add_field(key,spec.endswith("?"))
-        self.message = label("", "error")
+        self.message = label("", "formError")
         self.message.setWordWrap(True)
+        self.message.hide()
         layout.addWidget(self.message)
-        buttons = QHBoxLayout()
+        footer = QFrame()
+        footer.setObjectName("dialogFooter")
+        buttons = QHBoxLayout(footer)
+        buttons.setContentsMargins(20,12,20,12)
         buttons.addStretch()
-        buttons.addWidget(button("Отмена",self.reject))
-        self.submit = button("Сохранить",self.save,"primary")
+        cancel = button("Отмена",self.reject)
+        buttons.addWidget(cancel)
+        self.submit = button(title if not specs or action in DESTRUCTIVE else "Сохранить",
+                             self.save,"danger" if action in DESTRUCTIVE else "primary")
         self.submit.setObjectName("save")
-        self.submit.setDefault(True)
+        self.submit.setDefault(action not in DESTRUCTIVE)
+        cancel.setDefault(action in DESTRUCTIVE)
         buttons.addWidget(self.submit)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
+        ideal_height = layout.sizeHint().height() - scroll.sizeHint().height() + self.form.sizeHint().height() + 14
+        self.resize(620,min(ideal_height,self.screen().availableGeometry().height()-64,720))
         if action=="connect_ports":
             self.update_connection()
         first = next(iter(self.fields.values()),None)
         if first:
             first.setFocus()
+        elif action in DESTRUCTIVE:
+            cancel.setFocus()
 
     def add_field(self,key,optional):
         value = self.initial.get(key)
         if key in {"due_at","planned_at"}:
             field = QDateTimeEdit()
+            field.setLocale(QLocale("ru_RU"))
             field.setCalendarPopup(True)
             field.setDisplayFormat("dd.MM.yyyy HH:mm")
             local = value or datetime.now(timezone())
@@ -86,7 +206,14 @@ class Editor(QDialog):
             field = QComboBox()
             field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             field.setMinimumContentsLength(18)
-            options = self.inventory.choices(key,self.action)
+            if key=="request_id" and self.action=="add_work_log":
+                requests = self.inventory.work_requests()
+                options = [(r["id"],f"№ {r['id']} · {r['title']}") for r in requests]
+                self.request_versions = {r["id"]:r["row_version"] for r in requests}
+                if value in self.request_versions and "request_version" in self.initial:
+                    self.request_versions[value] = self.initial["request_version"]
+            else:
+                options = self.inventory.choices(key,self.action,(self.record or {}).get(key))
             if isinstance(value,bool):
                 value = str(value).lower()
             if key in ENUMS and value is None and not optional:
@@ -103,6 +230,7 @@ class Editor(QDialog):
                 field.setPlaceholderText("ГГГГ-ММ-ДД")
             if key == "password":
                 field.setEchoMode(QLineEdit.EchoMode.Password)
+                field.setPlaceholderText("От 10 до 128 символов")
                 value = None
             field.setText(str(value or ""))
         field.setObjectName(key)
@@ -177,7 +305,7 @@ class Editor(QDialog):
             self.submit.setEnabled(complete)
 
     def save(self):
-        values = {"request_version": self.initial["request_version"]} if "request_version" in self.initial else {}
+        values = {}
         for name, widget in self.fields.items():
             if isinstance(widget,QDateTimeEdit):
                 values[name] = widget.dateTime().toString("yyyy-MM-ddTHH:mm") if widget.isEnabled() else None
@@ -187,10 +315,16 @@ class Editor(QDialog):
                 values[name] = widget.toPlainText()
             else:
                 values[name] = widget.text()
+        if self.action=="add_work_log":
+            values["request_version"] = self.request_versions.get(values["request_id"])
         try:
             self.result_ref = self.inventory.save(self.action,self.record,values,self.submission)
+        except psycopg.errors.InvalidAuthorizationSpecification as exc:
+            self.session_error = exc
+            self.reject()
         except (psycopg.Error,ValueError,KeyError) as exc:
             self.message.setText(error_text(exc,self.action))
+            self.message.show()
             if self.action == "connect_ports" and getattr(exc,"sqlstate",None) in {"23505","40001"}:
                 try:
                     self.reload_ports(values)

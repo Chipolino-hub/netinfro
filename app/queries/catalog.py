@@ -12,7 +12,7 @@ class Screen:
 
 
 SCREENS = {
-    "devices": Screen("Оборудование", "v_device_inventory", "inventory_number name model location lifecycle_status technical_condition", "register_device", "update_device move_device set_device_condition set_device_lifecycle retire_device", "inventory_number name model"),
+    "devices": Screen("Оборудование", "v_device_inventory", "inventory_number name model location lifecycle_status technical_condition", "register_device", "update_device move_device set_device_condition set_device_lifecycle retire_device", "inventory_number name model location device_type"),
     "interfaces": Screen("Интерфейсы", "v_interfaces", "port_name kind connector_type speed_mbps is_free is_archived", "add_interface", "update_interface archive_interface", "port_name"),
     "connections": Screen("Соединения", "v_active_connections", "endpoint_a endpoint_b medium label", "connect_ports", "disconnect_link", "endpoint_a endpoint_b label"),
     "subnets": Screen("Подсети", "v_subnets", "name network purpose is_active", "create_subnet", "update_subnet deactivate_subnet", "name"),
@@ -220,12 +220,14 @@ for stem, title, fields in [
 
 ENUMS = {"lifecycle_status":"in_service stock maintenance", "technical_condition":"operational unknown faulty",
          "kind":"physical logical", "request_type":"fault maintenance change", "priority":"normal low high critical",
-         "role_code":"observer employee engineer admin", "is_active":"true false"}
+         "role_code":"employee engineer observer admin", "is_active":"true false"}
 
 LOOKUPS = {
     "device_id": ("v_device_inventory","inventory_number || ' · ' || name","lifecycle_status<>'retired'"),
     "location_id": ("v_locations","path","is_active"), "parent_id": ("v_locations","path","depth<3 AND is_active"),
-    "model_id": ("v_models","manufacturer || ' · ' || name","is_active"),
+    "model_id": ("v_models","manufacturer || ' · ' || name",
+                 "is_active AND manufacturer_id IN (SELECT id FROM report.v_manufacturers WHERE is_active)"
+                 " AND device_type_id IN (SELECT id FROM report.v_device_types WHERE is_active)"),
     "responsible_user_id": ("v_users","full_name","is_active"), "assigned_to": ("v_users","full_name","is_active AND role_code IN ('admin','engineer')"),
     "manufacturer_id": ("v_manufacturers","name","is_active"), "device_type_id": ("v_device_types","name","is_active"),
     "port_a": ("v_interfaces","port_name","is_free"), "port_b": ("v_interfaces","port_name","is_free"),

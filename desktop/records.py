@@ -1,18 +1,18 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout, QMessageBox, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QGridLayout, QHBoxLayout, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 import psycopg
 
 from app.queries.catalog import ACTIONS, ADMIN, LABELS, SCREENS
 from desktop.data import RELATED, display, error_text
-from desktop.widgets import button, label, panel, replace, table
+from desktop.widgets import button, dialog_header, label, panel, replace, table
 
 
 FIELDS = {
     "devices": "model_id location_id responsible_user_id serial_number device_type purchase_date commissioned_date",
-    "requests": "device_id assignee due_at request_type description resolution cancellation_reason minutes created_at",
+    "requests": "device_id created_by assignee due_at request_type description resolution cancellation_reason minutes created_at",
     "interfaces": "device_id kind connector_type mac_address speed_mbps is_archived",
     "connections": "port_a port_b medium label comment created_at",
     "subnets": "network purpose is_active",
@@ -166,6 +166,8 @@ class Related(QWidget):
             if self.section != section or not self.inventory.allowed(action):
                 continue
             entry = self.record.record
+            if self.record.section=="devices" and entry["lifecycle_status"]=="retired":
+                continue
             if section=="works":
                 if entry["status"]!="in_progress" or not self.inventory.allowed("pause_request",entry):
                     continue
@@ -184,6 +186,8 @@ class Related(QWidget):
                 self.render_ports(self.inventory.ports(self.record.ident))
             else:
                 self.render_records(self.inventory.related(self.record.section,self.section,self.record.ident,self.page))
+        except psycopg.errors.InvalidAuthorizationSpecification:
+            self.record.workspace.window.expired(self.record.workspace)
         except (psycopg.Error,ValueError,KeyError) as exc:
             self.record.workspace.flash(error_text(exc),True)
         else:
@@ -248,13 +252,31 @@ class Related(QWidget):
             self.box.addLayout(pager)
 
     def history_event(self,event):
-        dialog = QMessageBox(self)
+        dialog = QDialog(self)
         dialog.setWindowTitle("Событие истории")
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(f"{display(event['occurred_at'])} · {event['actor']}")
-        dialog.setDetailedText(event["summary"])
-        dialog.setInformativeText(event.get("comment") or display(event["action"],"action"))
+        dialog.resize(640,380)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(0,0,0,0)
+        title = display(event["action"],"action")
+        entity = display(event["entity_type"],"entity_type")
+        layout.addWidget(dialog_header(f"{title} · {entity}",f"История  /  № {event['entity_id']}"))
+        body = QVBoxLayout()
+        body.setContentsMargins(20,12,20,12)
+        layout.addLayout(body,1)
+        body.addWidget(label(f"{display(event['occurred_at'])}   ·   {event['actor']}","recordSubject"))
+        if event.get("comment"):
+            note = label(event["comment"])
+            note.setWordWrap(True)
+            body.addWidget(note)
+        changes = [{"field":LABELS.get(k,k),"old":display(old,k),"new":display(new,k)}
+                   for k,(old,new) in event["changes"].items()]
+        if changes:
+            body.addWidget(table(("field","old","new"),changes),1)
+        else:
+            body.addWidget(label("Изменения отображаемых полей отсутствуют.","soft"),1)
+        body.addWidget(button("Закрыть",dialog.accept,"primary"),0,Qt.AlignmentFlag.AlignRight)
         dialog.exec()
+        dialog.deleteLater()
 
     def turn(self,step):
         self.page += step

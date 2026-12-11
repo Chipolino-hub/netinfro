@@ -1,10 +1,12 @@
 import argparse
 import hashlib
 import os
+import secrets
 
 import psycopg
 from psycopg import sql
 from app.config import ROOT, database_config
+from app.services.database import new_password_hash
 from db.seeds.demo import seed
 
 DATABASES = ("netinfra_dev", "netinfra_test", "netinfra_demo")
@@ -22,6 +24,7 @@ def bootstrap(database):
             options = sql.SQL("NOLOGIN") if not password_key else sql.SQL("LOGIN PASSWORD {}").format(sql.Literal(os.environ[password_key]))
             conn.execute(sql.SQL("CREATE ROLE {} {}").format(sql.Identifier(name), options))
         conn.execute("GRANT netinfra_owner TO netinfra_migrator")
+        conn.execute('GRANT SET ON PARAMETER "netinfra.demo_login" TO netinfra_owner')
         if not conn.execute("SELECT 1 FROM pg_database WHERE datname=%s", (database,)).fetchone():
             conn.execute(sql.SQL("CREATE DATABASE {} OWNER netinfra_owner").format(sql.Identifier(database)))
         conn.execute(sql.SQL("ALTER DATABASE {} OWNER TO netinfra_owner").format(sql.Identifier(database)))
@@ -52,6 +55,12 @@ def prepare(database):
         if not conn.execute("SELECT 1 FROM meta.seed_versions WHERE name='demo-v1'").fetchone():
             seed(conn)
             conn.execute("INSERT INTO meta.seed_versions VALUES ('demo-v1')")
+        if database in ("netinfra_demo","netinfra_test") and not conn.execute(
+                "SELECT 1 FROM meta.seed_versions WHERE name='demo-employee-v1'").fetchone():
+            if not conn.execute("SELECT 1 FROM core.app_users WHERE lower(btrim(username))='demo_employee'").fetchone():
+                conn.execute("SELECT api.register_employee(%s,%s,%s)",("demo_employee","Демонстрационный сотрудник",
+                             new_password_hash(secrets.token_urlsafe(32))))
+            conn.execute("INSERT INTO meta.seed_versions VALUES ('demo-employee-v1')")
         print(database, conn.execute("SHOW server_version").fetchone()[0])
 
 

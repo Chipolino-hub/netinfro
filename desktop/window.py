@@ -5,16 +5,16 @@ import psycopg
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-    QFormLayout, QLineEdit, QMainWindow, QSplitter, QStackedWidget, QTextEdit,
+    QFormLayout, QGridLayout, QLineEdit, QMainWindow, QSplitter, QStackedWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
-from app.queries.catalog import ACTIONS, ADMIN, NETWORK, SCREENS
+from app.queries.catalog import ACTIONS, ADMIN, CODES, ENUMS, NETWORK, SCREENS
 from app.queries.reports import REPORTS, period
 from desktop.data import Inventory, display, error_text, export_csv
-from desktop.dialogs import Editor
+from desktop.dialogs import Editor, LoginSettings, Registration
 from desktop.records import Record
-from desktop.widgets import app_icon, brand, button, label, panel, replace, table
+from desktop.widgets import app_icon, brand, button, dialog_header, label, panel, replace, table
 
 
 NAVIGATION = (
@@ -32,7 +32,10 @@ PAGE_SIZE = 30
 
 
 def message(parent, exc):
-    parent.flash(error_text(exc), error=True)
+    if isinstance(exc,psycopg.errors.InvalidAuthorizationSpecification):
+        QTimer.singleShot(0,parent,lambda:parent.window.expired(parent))
+    else:
+        parent.flash(error_text(exc), error=True)
 
 
 class Login(QWidget):
@@ -42,14 +45,15 @@ class Login(QWidget):
         outer = QHBoxLayout(self)
         outer.setContentsMargins(18,17,18,17)
         outer.addStretch()
-        card, layout = panel()
-        card.setFixedWidth(376)
-        layout.setContentsMargins(28,27,28,24)
-        layout.setSpacing(12)
-        layout.addLayout(brand())
-        layout.addSpacing(12)
-        layout.addWidget(label("Учёт сетевой инфраструктуры","soft"))
-        layout.addWidget(label("Вход в систему","heading"))
+        card, card_layout = panel()
+        card.setFixedWidth(410)
+        card_layout.setContentsMargins(0,0,0,0)
+        card_layout.setSpacing(0)
+        card_layout.addWidget(dialog_header("Вход в систему","NetInfra  /  Реестр сети"))
+        layout = QVBoxLayout()
+        card_layout.addLayout(layout)
+        layout.setContentsMargins(24,14,24,18)
+        layout.setSpacing(7)
         self.username = QLineEdit()
         self.username.setObjectName("username")
         self.password = QLineEdit()
@@ -62,10 +66,29 @@ class Login(QWidget):
             layout.addWidget(field)
         self.notice = label("","error")
         self.notice.setWordWrap(True)
+        self.notice.setVisible(False)
         layout.addWidget(self.notice)
         self.submit = button("Войти",self.sign_in,"primary")
         self.submit.setObjectName("login")
         layout.addWidget(self.submit)
+        self.register_button = button("Зарегистрироваться как сотрудник",self.register)
+        layout.addWidget(self.register_button)
+        self.demo_panel = QFrame()
+        self.demo_panel.setObjectName("demoPanel")
+        choices = QGridLayout(self.demo_panel)
+        choices.setContentsMargins(10,8,10,10)
+        choices.addWidget(label("Быстрый вход · учебная база","caption"),0,0,1,2)
+        self.demo_buttons = {}
+        for idx,role in enumerate(("employee","engineer","observer","admin")):
+            control = button(CODES[role],lambda checked=False,r=role:self.quick_login(r),"demoRole")
+            choices.addWidget(control,1+idx//2,idx%2)
+            self.demo_buttons[role] = control
+        self.demo_panel.hide()
+        layout.addWidget(self.demo_panel)
+        self.demo_refresh = QTimer(self)
+        self.demo_refresh.timeout.connect(self.refresh_demo)
+        self.demo_refresh.start(15000)
+        QTimer.singleShot(0,self,self.refresh_demo)
         self.username.returnPressed.connect(self.password.setFocus)
         self.password.returnPressed.connect(self.sign_in)
         wrapper = QVBoxLayout()
@@ -76,6 +99,31 @@ class Login(QWidget):
         outer.addStretch()
         self.username.setFocus()
 
+    def refresh_demo(self):
+        try:
+            self.demo_panel.setVisible(self.window.inventory.demo_enabled())
+        except (psycopg.Error,KeyError):
+            self.demo_panel.hide()
+
+    def register(self):
+        dialog = Registration(self,self.window.inventory)
+        if dialog.exec()==QDialog.DialogCode.Accepted:
+            self.username.setText(dialog.login.text().strip())
+            self.password.setFocus()
+            self.notice.setProperty("role","soft")
+            self.notice.setText("Учётная запись создана. Введите пароль для входа.")
+            self.notice.show()
+        dialog.deleteLater()
+
+    def quick_login(self,role):
+        try:
+            if self.window.inventory.quick_login(role):
+                self.window.show_workspace()
+        except (ValueError,KeyError,psycopg.Error) as exc:
+            self.notice.setText(error_text(exc))
+            self.notice.show()
+            self.refresh_demo()
+
     def sign_in(self):
         self.submit.setEnabled(False)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -85,8 +133,10 @@ class Login(QWidget):
                 self.window.show_workspace()
             else:
                 self.notice.setText("Проверьте логин и пароль.")
+                self.notice.show()
         except (psycopg.Error,ValueError,KeyError) as exc:
             self.notice.setText(error_text(exc))
+            self.notice.show()
         finally:
             self.password.clear()
             self.submit.setEnabled(True)
@@ -107,8 +157,12 @@ class Workspace(QWidget):
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(22,11,22,11)
         header_layout.addLayout(brand())
+        if inventory.demonstration:
+            header_layout.addWidget(label("Учебная база","pill"))
         header_layout.addWidget(label(inventory.user["full_name"],"identity"))
         header_layout.addWidget(label(display(inventory.user["role_code"],"role_code"),"pill"))
+        if inventory.user["role_code"]=="admin":
+            header_layout.addWidget(button("Настройки входа",self.login_settings,"headerButton"))
         header_layout.addWidget(button("Выйти",window.show_login,"headerButton"))
         self.layout.addWidget(header)
         self.nav = QFrame()
@@ -137,6 +191,22 @@ class Workspace(QWidget):
         self.notice_timer.setSingleShot(True)
         self.notice_timer.timeout.connect(self.notice.hide)
         self.navigate(navigation[0][0])
+
+    def login_settings(self):
+        try:
+            dialog = LoginSettings(self,self.inventory)
+            if dialog.exec()==QDialog.DialogCode.Accepted:
+                enabled = dialog.switch.isChecked()
+                self.inventory.set_demo_enabled(enabled)
+                if self.inventory.demonstration and not enabled:
+                    self.window.show_login()
+                else:
+                    self.flash("Настройки входа сохранены.")
+        except (psycopg.Error,ValueError) as exc:
+            message(self,exc)
+        finally:
+            if "dialog" in locals():
+                dialog.deleteLater()
 
     def flash(self,text,error=False):
         self.notice.setProperty("role","problem" if error else "success")
@@ -245,6 +315,8 @@ class Workspace(QWidget):
         try:
             dialog = Editor(self,self.inventory,action,record,initial)
             if dialog.exec() != QDialog.DialogCode.Accepted:
+                if dialog.session_error:
+                    message(self,dialog.session_error)
                 return
             section,ident = dialog.result_ref
             if isinstance(self.base_page,Catalog):
@@ -315,11 +387,12 @@ class Catalog(QWidget):
 
     def set_section(self,section,initial=None):
         self.section = section
-        self.search.setPlaceholderText("IP, интерфейс или подсеть" if section=="addresses" else f"Поиск · {SCREENS[section].title.lower()}")
+        hints = {"addresses":"IP, интерфейс или подсеть","devices":"Инвентарный номер, название, модель, тип или место"}
+        self.search.setPlaceholderText(hints.get(section,f"Поиск · {SCREENS[section].title.lower()}"))
         self.filter.blockSignals(True)
         self.filter.clear()
         for title,key in [("Все записи","")] + {
-            "devices":[("В эксплуатации","in_service")],
+            "devices":[(CODES[k],k) for k in (*ENUMS["lifecycle_status"].split(),"retired",*ENUMS["technical_condition"].split())],
             "requests":[("Открытые","open"),("Просроченные","overdue"),("Мои открытые","mine")],
             "interfaces":[("Свободные порты","free")],
         }.get(section,[]):
@@ -459,6 +532,8 @@ class Reports(QWidget):
             row.addWidget(control)
         row.addWidget(button("Сформировать",self.reload,"primary"))
         self.save_csv = button("Выгрузить CSV",self.export)
+        self.start.textChanged.connect(lambda:self.save_csv.setEnabled(False))
+        self.end.textChanged.connect(lambda:self.save_csv.setEnabled(False))
         row.addWidget(self.save_csv)
         layout.addLayout(row)
         self.box = QVBoxLayout()
@@ -489,7 +564,10 @@ class Reports(QWidget):
         path,_ = QFileDialog.getSaveFileName(self,"Сохранить отчёт","netinfra.csv","CSV (*.csv)")
         if path:
             try:
+                self.workspace.inventory.read("SELECT id FROM api.session_user_info()")
                 export_csv(path,self.columns,self.records)
+            except psycopg.Error as exc:
+                message(self.workspace,exc)
             except OSError:
                 self.workspace.flash("Не удалось сохранить CSV в выбранную папку.",True)
             else:
@@ -515,9 +593,22 @@ class MainWindow(QMainWindow):
         if isinstance(self.centralWidget(),Workspace):
             self.workspace_size = self.size()
         self.setCentralWidget(Login(self))
-        self.setMinimumSize(450,480)
-        self.resize(470,520)
+        self.setMinimumSize(450,535)
+        self.resize(470,570)
         self.center_on_screen()
+
+    def expired(self,workspace):
+        if self.centralWidget() is workspace:
+            self.show_login()
+            self.centralWidget().notice.setText("Сеанс завершён. Войдите снова.")
+            self.centralWidget().notice.show()
+
+    def closeEvent(self,event):
+        try:
+            self.inventory.logout()
+        except psycopg.OperationalError:
+            pass
+        super().closeEvent(event)
 
     def show_workspace(self):
         self.setCentralWidget(Workspace(self,self.inventory))

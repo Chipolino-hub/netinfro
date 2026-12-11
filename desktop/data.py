@@ -3,13 +3,12 @@ from datetime import date, datetime
 from uuid import uuid4
 
 import psycopg
-from werkzeug.security import generate_password_hash
 
 from app.config import database_config, timezone
 from app.queries.catalog import ACTIONS, CODES, ENUMS, LABELS, LOOKUPS, SCREENS
 from app.queries.details import history_fields, references
 from app.queries.reports import REPORTS
-from app.services.database import change, rows, sign_in
+from app.services.database import change, new_password_hash, register_employee, rows, sign_in
 from app.services.permissions import ACTION_SCREEN, allowed_for
 
 
@@ -39,6 +38,7 @@ ERRORS = {
     "23502": "Заполните обязательные поля.",
     "23P01": "Диапазон пересекается с существующей подсетью.",
     "42501": "У текущей роли нет прав на эту операцию.",
+    "28000": "Сеанс завершён. Войдите снова.",
     "40001": "Данные недавно изменились. Обновите карточку.",
     "40P01": "Данные недавно изменились. Обновите карточку.",
 }
@@ -65,6 +65,14 @@ def error_text(exc, action=None):
 def display(value, field=None):
     if value is None or value == "":
         return "—"
+    if isinstance(value,str) and field:
+        # Audit changes store column values as text.
+        if field.endswith("_at"):
+            value = datetime.fromisoformat(value)
+        elif field.endswith("_date"):
+            value = date.fromisoformat(value)
+        elif field.startswith("is_") and value in ("true","false"):
+            value = value=="true"
     if isinstance(value, bool):
         return "Да" if value else "Нет"
     if isinstance(value, datetime):
@@ -81,7 +89,8 @@ class Inventory:
     """Read and update the inventory through the application's PostgreSQL role."""
 
     def __init__(self, database=None):
-        self.database = database
+        self.home_database = self.database = database
+        self.demonstration = False
         self.user = None
         self.token = None
 
@@ -90,7 +99,10 @@ class Inventory:
 
     def login(self, username, password):
         self.logout()
-        self.token = sign_in(username,password,database_config(database=self.database))
+        return self.accept_token(sign_in(username,password,database_config(database=self.database)))
+
+    def accept_token(self,token):
+        self.token = token
         match = self.read("SELECT * FROM api.session_user_info()") if self.token else []
         self.user = match[0] if match else None
         return self.user is not None
@@ -99,8 +111,38 @@ class Inventory:
         try:
             if self.token:
                 self.read("SELECT api.sign_out()")
+        except psycopg.errors.InvalidAuthorizationSpecification:
+            pass
         finally:
             self.user = self.token = None
+            self.database = self.home_database
+            self.demonstration = False
+
+    def register(self,login,person,password,confirmation):
+        return register_employee(login,person,password,confirmation,database_config(database=self.home_database))
+
+    def demo_enabled(self):
+        return self.read("SELECT api.demo_login_enabled() AS enabled")[0]["enabled"]
+
+    def quick_login(self,role):
+        self.logout()
+        home = database_config(database=self.home_database)["dbname"]
+        if home not in ("netinfra_dev","netinfra_demo","netinfra_test") or not self.demo_enabled():
+            raise ValueError("Быстрый вход выключен.")
+        target = "netinfra_test" if home=="netinfra_test" else "netinfra_demo"
+        token = rows("SELECT api.demo_sign_in(%s) AS token",(role,),config=database_config(database=target))[0]["token"]
+        self.database = target
+        try:
+            self.demonstration = self.accept_token(token)
+            return self.demonstration
+        except psycopg.Error:
+            self.logout()
+            raise
+
+    def set_demo_enabled(self,enabled):
+        if not self.user or self.user["role_code"]!="admin":
+            raise AccessError("Настройки доступны администратору.")
+        change("set_demo_login",self.user["id"],{"enabled":enabled},config=database_config(database=self.database),token=self.token)
 
     def my_requests(self, page, size):
         return self.read("""SELECT * FROM report.v_my_requests
@@ -143,8 +185,12 @@ class Inventory:
                 terms.append("id::text=%s")
                 args.append(search.removeprefix("№").strip())
             clauses.append("("+" OR ".join(terms)+")")
-        if section == "devices" and filter_name == "in_service":
-            clauses.append("lifecycle_status='in_service'")
+        if section == "devices" and filter_name in (*ENUMS["lifecycle_status"].split(),"retired"):
+            clauses.append("lifecycle_status=%s")
+            args.append(filter_name)
+        elif section == "devices" and filter_name in ENUMS["technical_condition"].split():
+            clauses.append("technical_condition=%s")
+            args.append(filter_name)
         elif section == "requests" and filter_name == "mine":
             clauses.append("assigned_to=%s AND is_open")
             args.append(self.user["id"])
@@ -189,7 +235,13 @@ class Inventory:
     def references(self, entry):
         return references(entry, self.read)
 
-    def choices(self, field, action):
+    def work_requests(self):
+        condition = "" if self.user["role_code"]=="admin" else " AND assigned_to=%s"
+        args = () if not condition else (self.user["id"],)
+        return self.read("""SELECT id,title,row_version FROM report.v_request_list
+            WHERE status='in_progress'""" + condition + " ORDER BY id",args)
+
+    def choices(self, field, action, current=None):
         if action == "report_fault" and field == "device_id":
             return [(r["id"], f"{r['inventory_number']} · {r['name']}") for r in self.read(
                 "SELECT * FROM report.v_employee_devices ORDER BY inventory_number,id")]
@@ -207,6 +259,9 @@ class Inventory:
         if field == "request_id" and self.user["role_code"] != "admin":
             where += " AND assigned_to=%s"
             params.append(self.user["id"])
+        if current is not None and field in ("model_id","manufacturer_id","device_type_id","parent_id"):
+            where = f"({where}) OR id=%s"
+            params.append(current)
         return [(entry["id"],entry["label"]) for entry in self.read(
             f"SELECT id,{label} AS label FROM report.{view} WHERE {where} ORDER BY label,id", params)]
 
@@ -230,13 +285,16 @@ class Inventory:
                 except ValueError:
                     raise ValueError(f"Введите «{LABELS[key]}» в формате ГГГГ-ММ-ДД ЧЧ:ММ.") from None
             if key == "password":
-                payload["password_hash"] = generate_password_hash(value)
+                payload["password_hash"] = new_password_hash(value)
             else:
                 payload[key] = value or None
         payload["expected_version"] = record.get("row_version") if record else None
         if action == "add_work_log":
-            request = self.get("requests", payload["request_id"])
-            payload["expected_version"] = values.get("request_version", request["row_version"] if request else None)
+            if "request_version" in values:
+                payload["expected_version"] = values["request_version"]
+            else:
+                request = self.get("requests",payload["request_id"])
+                payload["expected_version"] = request["row_version"] if request else None
         if action in ("create_request","report_fault"):
             payload["submission_key"] = submission_key or str(uuid4())
         result = change(action, active_user["id"], payload, record["id"] if record else None,
