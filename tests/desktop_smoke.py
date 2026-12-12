@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtTest import QTest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication, QDateTimeEdit, QPushButton, QTableWidget
 
@@ -81,8 +81,31 @@ def run():
     for role in ("employee","engineer","observer","admin"):
         page = window.centralWidget()
         click(page.demo_buttons[role])
-        assert isinstance(window.centralWidget(),Workspace) and window.inventory.demonstration
+        workspace = window.centralWidget()
+        assert isinstance(workspace,Workspace) and window.inventory.demonstration
         assert window.inventory.user["role_code"]==role
+        controls = {b.text(): b for b in workspace.base_page.findChildren(QPushButton)}
+        if role == "admin":
+            click(controls["Пользователи"])
+            assert workspace.base_page.section == "users"
+        elif role == "engineer":
+            assert "Мои открытые заявки" in controls and "Пользователи" not in controls
+            click(controls["Без исполнителя"])
+            picker = workspace.base_page.filter
+            assert picker.currentData() == "unassigned" and picker.findData("queue") >= 0
+            QTest.mouseClick(picker, Qt.MouseButton.LeftButton, pos=QPoint(picker.width()-17, picker.height()//2))
+            app.processEvents()
+            assert picker.view().isVisible()
+            QTest.keyClick(picker.view(), Qt.Key.Key_Home)
+            QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+            assert picker.currentData() == ""
+        elif role == "observer":
+            assert "Создать заявку" not in controls and "Пользователи" not in controls
+            click(controls["Открыть отчёты"])
+            assert workspace.section == "reports"
+        else:
+            assert workspace.section == "report_fault"
+            assert set(workspace.nav_buttons) == {"report_fault", "my_requests"}
         window.show_login()
         app.processEvents()
     login("admin","неверный пароль")
@@ -127,6 +150,8 @@ def run():
     plan.save()
     assert plan.result_ref,plan.message.text()
     assert inventory.get("plans",plan.result_ref[1])["planned_at"]==now+timedelta(days=1)
+    assert [row["id"] for row in inventory.listing("plans", f"QT-{tag}", 0, "upcoming")] == [plan.result_ref[1]]
+    assert not inventory.listing("plans", f"QT-{tag}", 0, "overdue")
     first_port = commit("add_interface",initial={"device_id":first,"name":"eth01","kind":"physical","speed_mbps":"1000"})
     second_port = commit("add_interface",initial={"device_id":second,"name":"eth01","kind":"physical"})
     connection = {"device_a":first,"port_a":first_port,"device_b":second,"port_b":second_port,"medium":"Витая пара"}
@@ -206,6 +231,17 @@ def run():
     report = workspace.base_page
     export_csv(folder/"report.csv",report.columns,report.records)
     assert f"QT-{tag}" in (folder/"report.csv").read_text(encoding="utf-8-sig")
+    assert not report.period_box.isVisible()
+    report.report.setCurrentIndex(report.report.findData("work"))
+    assert report.period_box.isVisible() and report.start.calendarPopup() and report.end.calendarPopup()
+    report.end.setDate(report.start.date())
+    assert not report.save_csv.isEnabled()
+    assert not any(grid.isVisible() for grid in report.findChildren(QTableWidget))
+    report.reload()
+    assert not report.save_csv.isEnabled()
+    report.end.setDate(report.start.date().addDays(1))
+    report.reload()
+    assert report.save_csv.isEnabled()
     window.show_login()
     login(employee_login,employee_password)
     workspace = window.centralWidget()

@@ -398,6 +398,23 @@ class EmployeeAccessTests(unittest.TestCase):
             demo.overview()
         self.assertTrue(self.admin.overview())
 
+    def test_engineer_queue_includes_only_own_and_unassigned_open_requests(self):
+        engineer = Inventory(TEST_DB)
+        self.assertTrue(engineer.login("engineer", os.environ["DEMO_ENGINEER_PASSWORD"]))
+        self.addCleanup(engineer.logout)
+        employee = self.employee()
+        title = uuid4().hex
+        payload = dict(device_id=self.device, title=title, description="Не работает сеть")
+        free, mine, other = (employee.save("report_fault", None, payload, None)[1] for _ in range(3))
+        for owner, ident in ((engineer, mine), (self.admin, other)):
+            owner.save("claim_request", owner.get("requests", ident), {}, None)
+
+        for key, expected in (("open", {free, mine, other}), ("queue", {free, mine}),
+                              ("mine", {mine}), ("unassigned", {free})):
+            with self.subTest(key=key):
+                records = engineer.listing("requests", title, 0, key)
+                self.assertEqual({row["id"] for row in records}, expected)
+
     def test_ownership_and_permissions(self):
         first,second = self.employee(),self.employee()
         payload = dict(device_id=self.device,title="Заявка сотрудника",description="Нет связи")

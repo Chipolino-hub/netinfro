@@ -1,21 +1,21 @@
 from pathlib import Path
+from string import Template
 from uuid import uuid4
 
 import psycopg
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QDir, QLocale, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+    QApplication, QComboBox, QDateEdit, QDialog, QFileDialog, QFrame, QHBoxLayout,
     QFormLayout, QGridLayout, QLineEdit, QMainWindow, QSplitter, QStackedWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
 from app.queries.catalog import ACTIONS, ADMIN, CODES, ENUMS, NETWORK, SCREENS
 from app.queries.reports import REPORTS, period
-from app.services.presentation import display
 from desktop.data import Inventory, error_text, export_csv
 from desktop.dialogs import Editor, LoginSettings, Registration
 from desktop.records import Record
-from desktop.widgets import app_icon, brand, button, dialog_header, label, panel, replace, table
+from desktop.widgets import app_icon, brand, button, dialog_header, label, metric, overview_table, panel, replace, table
 
 
 NAVIGATION = (
@@ -30,6 +30,27 @@ GROUPS = {
 }
 TITLES = dict(NAVIGATION)
 PAGE_SIZE = 30
+ROLE_COLORS = {"engineer": "#165dab", "admin": "#694899", "observer": "#955318", "employee": "#03786d"}
+THEME_PATH = Path(__file__).with_name("theme.qss")
+THEME = Template(THEME_PATH.read_text(encoding="utf-8"))
+OVERVIEWS = {
+    "admin": ("Управление инфраструктурой", ("devices", "connections", "unassigned", "overdue")),
+    "engineer": ("Рабочий стол инженера", ("mine", "unassigned", "overdue", "devices")),
+    "observer": ("Сводка руководителя", ("open", "overdue", "devices", "connections")),
+}
+METRICS = {
+    "devices": ("В эксплуатации", "devices", "in_service"),
+    "connections": ("Соединения", "network", "connections"),
+    "open": ("Открытые заявки", "requests", "open"),
+    "overdue": ("Просроченные заявки", "requests", "overdue"),
+    "mine": ("Мои открытые заявки", "requests", "mine"),
+    "unassigned": ("Без исполнителя", "requests", "unassigned"),
+}
+
+
+def set_theme(role=None):
+    accent = ROLE_COLORS.get(role, "#28517b")
+    QApplication.instance().setStyleSheet(THEME.substitute(accent=accent, **ROLE_COLORS))
 
 
 def message(parent, exc):
@@ -82,6 +103,7 @@ class Login(QWidget):
         self.demo_buttons = {}
         for idx,role in enumerate(("employee","engineer","observer","admin")):
             control = button(CODES[role],lambda checked=False,r=role:self.quick_login(r),"demoRole")
+            control.setProperty("profile", role)
             choices.addWidget(control,1+idx//2,idx%2)
             self.demo_buttons[role] = control
         self.demo_panel.hide()
@@ -156,24 +178,31 @@ class Workspace(QWidget):
         header = QFrame()
         header.setProperty("role","header")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(22,11,22,11)
-        header_layout.addLayout(brand())
+        header_layout.setContentsMargins(23, 9, 23, 6)
+        header_layout.setSpacing(13)
+        role = inventory.user["role_code"]
+        header_layout.addLayout(brand(ROLE_COLORS[role]))
+        header_layout.addWidget(label(CODES[role], "position"))
+        header_layout.addStretch()
         if inventory.demonstration:
-            header_layout.addWidget(label("Учебная база","pill"))
-        header_layout.addWidget(label(inventory.user["full_name"],"identity"))
-        header_layout.addWidget(label(display(inventory.user["role_code"],"role_code"),"pill"))
-        if inventory.user["role_code"]=="admin":
+            header_layout.addWidget(label("Учебная база","demo"))
+        identity = label(inventory.user["full_name"], "identity")
+        identity.setToolTip(inventory.user["full_name"])
+        identity.setMinimumWidth(75)
+        header_layout.addWidget(identity)
+        if role == "admin":
             header_layout.addWidget(button("Настройки входа",self.login_settings,"headerButton"))
         header_layout.addWidget(button("Выйти",window.show_login,"headerButton"))
         self.layout.addWidget(header)
         self.nav = QFrame()
         self.nav.setProperty("role","navigation")
         nav_layout = QHBoxLayout(self.nav)
-        nav_layout.setContentsMargins(19,6,19,6)
+        nav_layout.setContentsMargins(23, 0, 23, 0)
+        nav_layout.setSpacing(13)
         self.nav_buttons = {}
-        navigation = EMPLOYEE_NAVIGATION if inventory.user["role_code"]=="employee" else NAVIGATION
+        navigation = EMPLOYEE_NAVIGATION if role == "employee" else NAVIGATION
         for key,text in navigation:
-            if key=="admin" and inventory.user["role_code"]!="admin":
+            if key=="admin" and role != "admin":
                 continue
             link = button(text,lambda checked=False,k=key:self.navigate(k),"nav")
             link.setObjectName("nav_"+key)
@@ -246,45 +275,71 @@ class Workspace(QWidget):
             control.setChecked(key==section)
 
     def overview(self):
-        counts,tickets,plans = self.inventory.overview()
+        role = self.inventory.user["role_code"]
+        title, metrics = OVERVIEWS[role]
+        counts, tickets, plans = self.inventory.overview()
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(23,20,23,18)
-        layout.setSpacing(13)
-        layout.addWidget(label("Состояние инфраструктуры","heading"))
+        layout.setContentsMargins(25, 21, 25, 21)
+        layout.setSpacing(14)
+        heading = QHBoxLayout()
+        heading.addWidget(label(title, "heading"))
+        heading.addStretch()
+        if role == "admin":
+            heading.addWidget(button("Пользователи", lambda: self.navigate("admin", "users")))
+            heading.addWidget(button("Добавить устройство", lambda: self.edit("register_device"), "primary"))
+        elif role == "engineer":
+            heading.addWidget(button("Создать заявку", lambda: self.edit("create_request"), "primary"))
+        else:
+            heading.addWidget(label("Только просмотр", "soft"))
+            heading.addWidget(button("Открыть отчёты", lambda: self.navigate("reports"), "primary"))
+        layout.addLayout(heading)
+
         tiles = QHBoxLayout()
-        tiles.setSpacing(12)
-        request_tile = ("open","Открытые заявки","requests","open") if self.inventory.user["role_code"]=="observer" else (
-            "mine","Мои открытые заявки","requests","mine")
-        for key,title,section,tech_filter in [
-            ("devices","В эксплуатации","devices","in_service"),
-            ("connections","Соединения","network","connections"),
-            ("overdue","Просроченные заявки","requests","overdue"),
-            request_tile,
-        ]:
-            tile = button(f"{counts[key]}\n{title}",lambda checked=False,s=section,f=tech_filter:self.navigate(s,f),
-                          "metricAlert" if key=="overdue" and counts[key] else "metric")
-            tiles.addWidget(tile,1)
+        tiles.setSpacing(0)
+        for index, key in enumerate(metrics):
+            caption, section, filter_key = METRICS[key]
+            tile = metric(caption, counts[key],
+                          lambda checked=False, s=section, f=filter_key: self.navigate(s, f),
+                          alert=key == "overdue" and counts[key] > 0)
+            tile.setObjectName("metric_" + key)
+            tile.setProperty("first", index == 0)
+            tiles.addWidget(tile, 1)
         layout.addLayout(tiles)
+
+        request_title = "Мои и свободные заявки" if role == "engineer" else "Открытые заявки"
+        plan_title, plan_filter = "Ближайшее обслуживание", "upcoming"
+        if not plans and counts["late_plans"]:
+            plan_title, plan_filter = "Просроченное обслуживание", "overdue"
+            plans = self.inventory.listing("plans", "", 0, plan_filter, 8)[:8]
+
         queues = QSplitter(Qt.Orientation.Vertical)
-        for title,section,columns,records in [
-            ("Открытые заявки","requests","title inventory_number status priority assignee due_at overdue",tickets),
-            ("Ближайшее обслуживание","plans","work_type inventory_number planned_at responsible status",plans),
+        for title, section, columns, records, list_filter in [
+            (request_title, "requests", "title inventory_number status priority assignee due_at", tickets, self.inventory.queue_filter),
+            (plan_title, "plans", "work_type inventory_number planned_at responsible status", plans, plan_filter),
         ]:
-            group,body = panel()
+            group, body = panel()
+            body.setContentsMargins(0, 0, 0, 0)
+            body.setSpacing(0)
             top = QHBoxLayout()
-            top.addWidget(label(title,"section"))
+            top.setContentsMargins(13, 8, 13, 8)
+            top.addWidget(label(title, "section"))
             top.addStretch()
-            top.addWidget(button("Открыть список",lambda checked=False,k=section:self.navigate(k,"open" if k=="requests" else None)))
+            if section == "plans" and plan_filter == "upcoming" and counts["late_plans"]:
+                top.addWidget(button(f"Просрочено · {counts['late_plans']}", lambda: self.navigate("plans", "overdue"), "late"))
+            top.addWidget(button("Открыть список", lambda checked=False, s=section, f=list_filter: self.navigate(s, f), "more"))
             body.addLayout(top)
             if records:
-                view = table(columns.split(),records,lambda item,k=section:self.open_record(k,item["id"]))
-                body.addWidget(view,1)
+                view = overview_table(columns.split(), records, lambda item, k=section: self.open_record(k, item["id"]))
+                body.addWidget(view, 1)
             else:
-                body.addWidget(label("Записей нет.","soft"),1)
+                empty = "Нет открытых заявок." if section == "requests" else "Предстоящих работ нет."
+                if section == "requests" and role == "engineer":
+                    empty = "Сейчас нет ваших заявок и заявок без исполнителя."
+                body.addWidget(label(empty, "empty"), 1)
             queues.addWidget(group)
-        queues.setSizes([260,195])
-        layout.addWidget(queues,1)
+        queues.setSizes([240, 210])
+        layout.addWidget(queues, 1)
         return page
 
     def open_record(self,section,ident):
@@ -306,6 +361,9 @@ class Workspace(QWidget):
         self.body.setCurrentWidget(page)
 
     def back(self):
+        if self.section == "overview":
+            self.navigate("overview")
+            return
         self.body.setCurrentWidget(self.base_page)
         if self.detail:
             self.body.removeWidget(self.detail)
@@ -388,13 +446,21 @@ class Catalog(QWidget):
 
     def set_section(self,section,initial=None):
         self.section = section
-        hints = {"addresses":"IP, интерфейс или подсеть","devices":"Инвентарный номер, название, модель, тип или место"}
+        hints = {"addresses":"IP, интерфейс или подсеть","devices":"Инвентарный номер, название, модель, тип или место",
+                 "requests":"Номер, тема или оборудование"}
         self.search.setPlaceholderText(hints.get(section,f"Поиск · {SCREENS[section].title.lower()}"))
         self.filter.blockSignals(True)
         self.filter.clear()
+        request_filters = [("Открытые", "open"), ("Без исполнителя", "unassigned"), ("Просроченные", "overdue")]
+        role = self.inventory.user["role_code"]
+        if role != "observer":
+            request_filters.append(("Мои открытые", "mine"))
+        if role == "engineer":
+            request_filters.append(("Мои и свободные", "queue"))
         for title,key in [("Все записи","")] + {
             "devices":[(CODES[k],k) for k in (*ENUMS["lifecycle_status"].split(),"retired",*ENUMS["technical_condition"].split())],
-            "requests":[("Открытые","open"),("Просроченные","overdue"),("Мои открытые","mine")],
+            "requests":request_filters,
+            "plans":[("Предстоящие","upcoming"),("Просроченные","overdue")],
             "interfaces":[("Свободные порты","free")],
         }.get(section,[]):
             self.filter.addItem(title,key)
@@ -524,32 +590,46 @@ class Reports(QWidget):
         for key,(title,*_) in REPORTS.items():
             self.report.addItem(title,key)
         row.addWidget(self.report,1)
-        start,end = period({})
-        self.start,self.end = QLineEdit(start.date().isoformat()),QLineEdit(end.date().isoformat())
-        for control,name in ((self.start,"Начало периода"),(self.end,"Конец периода, исключая")):
-            control.setAccessibleName(name)
-            control.setToolTip(name+" · ГГГГ-ММ-ДД")
-            control.setMaximumWidth(115)
-            row.addWidget(control)
         row.addWidget(button("Сформировать",self.reload,"primary"))
         self.save_csv = button("Выгрузить CSV",self.export)
-        self.start.textChanged.connect(lambda:self.save_csv.setEnabled(False))
-        self.end.textChanged.connect(lambda:self.save_csv.setEnabled(False))
         row.addWidget(self.save_csv)
         layout.addLayout(row)
+        self.period_box = QWidget()
+        dates = QHBoxLayout(self.period_box)
+        dates.setContentsMargins(0, 0, 0, 0)
+        start, end = period({})
+        self.start, self.end = QDateEdit(start.date()), QDateEdit(end.date())
+        for control, name in ((self.start, "С"), (self.end, "До (не включая)")):
+            control.setAccessibleName(name)
+            control.setLocale(QLocale("ru_RU"))
+            control.setCalendarPopup(True)
+            control.setDisplayFormat("dd.MM.yyyy")
+            control.setMinimumWidth(155)
+            control.dateChanged.connect(self.period_changed)
+            dates.addWidget(label(name, "caption"))
+            dates.addWidget(control)
+        dates.addStretch()
+        layout.addWidget(self.period_box)
         self.box = QVBoxLayout()
         layout.addLayout(self.box,1)
         self.report.currentIndexChanged.connect(self.reload)
         self.reload()
 
+    def period_changed(self):
+        if self.save_csv.isEnabled():
+            self.save_csv.setEnabled(False)
+            replace(self.box, label("Период изменён. Нажмите «Сформировать», чтобы обновить отчёт.", "soft"))
+
     def reload(self):
         key = self.report.currentData()
-        self.start.setVisible(key=="work")
-        self.end.setVisible(key=="work")
+        self.period_box.setVisible(key == "work")
         self.save_csv.setEnabled(False)
         replace(self.box)
         try:
-            args = period({"start":self.start.text(),"end":self.end.text()}) if key=="work" else ()
+            args = ()
+            if key == "work":
+                args = period({"start": self.start.date().toString(Qt.DateFormat.ISODate),
+                               "end": self.end.date().toString(Qt.DateFormat.ISODate)})
             self.records = self.workspace.inventory.report(key,args)
         except (psycopg.Error,ValueError,KeyError) as exc:
             message(self.workspace,exc)
@@ -593,6 +673,7 @@ class MainWindow(QMainWindow):
             pass  # Local credentials are cleared even when PostgreSQL is offline.
         if isinstance(self.centralWidget(),Workspace):
             self.workspace_size = self.size()
+            set_theme()
         self.setCentralWidget(Login(self))
         self.setMinimumSize(450,535)
         self.resize(470,570)
@@ -612,6 +693,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def show_workspace(self):
+        set_theme(self.inventory.user["role_code"])
         self.setCentralWidget(Workspace(self,self.inventory))
         self.setMinimumSize(865,620)
         area = self.screen().availableGeometry()
@@ -627,5 +709,6 @@ def make_application():
     app = QApplication([])
     app.setApplicationName("NetInfra")
     app.setStyle("Fusion")
-    app.setStyleSheet(Path(__file__).with_name("theme.qss").read_text(encoding="utf-8"))
+    QDir.addSearchPath("netinfra", str(THEME_PATH.parent))
+    set_theme()
     return app

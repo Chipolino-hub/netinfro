@@ -121,19 +121,23 @@ class Inventory:
         result = self.read(f"SELECT * FROM report.{view} WHERE id=%s", (ident,))
         return result[0] if result else None
 
+    @property
+    def queue_filter(self):
+        return "queue" if self.user["role_code"] == "engineer" else "open"
+
     def overview(self):
         counts = self.read("""SELECT
           (SELECT count(*) FROM report.v_device_inventory WHERE lifecycle_status='in_service') AS devices,
           (SELECT count(*) FROM report.v_active_connections) AS connections,
-          (SELECT count(*) FROM report.v_request_list WHERE overdue) AS overdue,
-          (SELECT count(*) FROM report.v_request_list WHERE is_open) AS open,
-          (SELECT count(*) FROM report.v_request_list WHERE is_open AND assigned_to=%s) AS mine
+          (SELECT count(*) FROM report.v_maintenance_schedule WHERE overdue) AS late_plans,
+          count(*) AS open,
+          count(*) FILTER (WHERE overdue) AS overdue,
+          count(*) FILTER (WHERE assigned_to IS NULL) AS unassigned,
+          count(*) FILTER (WHERE assigned_to=%s) AS mine
+          FROM report.v_request_list WHERE is_open
         """, (self.user["id"],))[0]
-        tickets = self.read("""SELECT id,title,inventory_number,status,priority,assignee,due_at,overdue
-            FROM report.v_request_list WHERE is_open ORDER BY overdue DESC,due_at NULLS LAST,id LIMIT 8""")
-        plans = self.read("""SELECT id,work_type,inventory_number,planned_at,responsible,status
-            FROM report.v_maintenance_schedule WHERE planned_at>=now() AND status NOT IN ('closed','cancelled')
-            ORDER BY planned_at,id LIMIT 8""")
+        tickets = self.listing("requests", "", 0, self.queue_filter, 8)[:8]
+        plans = self.listing("plans", "", 0, "upcoming", 8)[:8]
         return counts, tickets, plans
 
     def listing(self, section, search, page, filter_name, page_size=30):
@@ -151,14 +155,26 @@ class Inventory:
         elif section == "requests" and filter_name == "mine":
             clauses.append("assigned_to=%s AND is_open")
             args.append(self.user["id"])
-        elif section == "requests" and filter_name == "overdue":
+        elif section == "requests" and filter_name == "queue":
+            clauses.append("is_open AND (assigned_to=%s OR assigned_to IS NULL)")
+            args.append(self.user["id"])
+        elif section == "requests" and filter_name == "unassigned":
+            clauses.append("is_open AND assigned_to IS NULL")
+        elif section in ("requests", "plans") and filter_name == "overdue":
             clauses.append("overdue")
         elif section == "requests" and filter_name == "open":
             clauses.append("is_open")
+        elif section == "plans" and filter_name == "upcoming":
+            clauses.append("planned_at >= now() AND status NOT IN ('closed','cancelled')")
         elif section == "interfaces" and filter_name == "free":
             clauses.append("is_free")
+        order = "id"
+        if section == "requests" and filter_name:
+            order = "due_at NULLS LAST, id"
+        elif section == "plans" and filter_name:
+            order = "planned_at, id"
         where = " WHERE "+" AND ".join(clauses) if clauses else ""
-        return self.read(f"SELECT * FROM report.{screen.view}{where} ORDER BY id LIMIT %s OFFSET %s",
+        return self.read(f"SELECT * FROM report.{screen.view}{where} ORDER BY {order} LIMIT %s OFFSET %s",
                          (*args, page_size+1, page*page_size))
 
     def ports(self, device):
