@@ -9,3 +9,4 @@ docs/reference/
 dist/
 build/
 *.spec
+*.docx
