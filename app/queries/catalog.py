@@ -27,9 +27,23 @@ SCREENS = {
     "models": Screen("Модели", "v_models", "name manufacturer device_type description is_active", "create_model", "update_model", "name manufacturer"),
 }
 
-ADMIN_SCREENS = {"users", "locations", "manufacturers", "types", "models"}
 NETWORK = ("interfaces", "connections", "subnets", "addresses")
 ADMIN = ("users", "locations", "manufacturers", "types", "models")
+ADMIN_SCREENS = frozenset(ADMIN)
+
+
+def search_filter(section, search):
+    text = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    terms = [f"{column}::text ILIKE %s" for column in SCREENS[section].search.split()]
+    params = [f"%{text}%"] * len(terms)
+    if section == "addresses":
+        terms.extend(["host(address) LIKE %s", "network::text ILIKE %s"])
+        params.extend([f"{text}%", f"%{text}%"])
+    if section == "requests":
+        terms.append("id::text=%s")
+        params.append(search.removeprefix("№").strip())
+    return "(" + " OR ".join(terms) + ")", params
+
 
 LABELS = dict(line.split("=", 1) for line in """
 id=№
@@ -115,7 +129,6 @@ action=Действие
 entity_type=Объект
 created_by=Автор
 assigned_by=Назначил
-created_at=Создано
 cancelled_at=Дата отмены
 row_version=Версия
 submission_key=Ключ отправки

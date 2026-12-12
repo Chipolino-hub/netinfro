@@ -3,7 +3,7 @@
 {% set group=network if section in network else admin if section in admin else ('requests','works') if section in ('requests','works') else () %}
 {% if group %}<nav class="tabs">{% for k in group %}<a class="{{'selected' if section==k}}" href="{{url_for('web.listing',section=k)}}">{{screens[k].title}}</a>{% endfor %}</nav>{% endif %}
 <form class="filters" method="get"><label>Поиск<input type="search" name="q" placeholder="{{'IP, интерфейс или подсеть' if section=='addresses' else 'Введите текст'}}" value="{{request.args.get('q','')}}"></label>
-{% for key,options in fields.items() %}<label>{{labels[key]}}<select name="{{key}}"><option value="">Все</option>{% for v,name in options %}<option value="{{v}}" {{'selected' if request.args.get(key)==v|string}}>{{name|display}}</option>{% endfor %}</select></label>{% endfor %}
+{% for key,options in fields.items() %}<label>{{labels[key]}}<select name="{{key}}"><option value="">Все</option>{% for v,name in options %}<option value="{{v}}" {{'selected' if request.args.get(key)==v|string}}>{{name}}</option>{% endfor %}</select></label>{% endfor %}
 <label>Сортировка<select name="sort"><option value="id">По номеру</option>{% for col in s.columns.split() if col!='id' %}<option value="{{col}}" {{'selected' if request.args.get('sort')==col}}>{{labels[col]}}</option>{% endfor %}</select></label>
 <button class="secondary">Применить</button><a href="{{url_for('web.listing',section=section)}}">Сбросить</a></form>
 {{table(s.columns.split(),data,section)}}{{pager(page,more)}}{% endblock %}

@@ -2,9 +2,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from werkzeug.security import generate_password_hash
-
-from app.services.database import call
+from app.services.database import call, new_password_hash
 
 
 def seed(conn):
@@ -12,7 +10,7 @@ def seed(conn):
     conn.execute("SELECT set_config('netinfra.actor',%s,true),set_config('netinfra.operation',%s,true)", (str(admin), str(uuid4())))
     conn.execute("""INSERT INTO core.app_users(id,username,full_name,role_code,password_hash)
                     VALUES (%s,'admin','Анна Волкова','admin',%s)""",
-                 (admin, generate_password_hash(os.environ["DEMO_ADMIN_PASSWORD"])))
+                 (admin, new_password_hash(os.environ["DEMO_ADMIN_PASSWORD"])))
 
     def create(action, **data):
         return call(conn, action, admin, data)
@@ -23,7 +21,7 @@ def seed(conn):
         ("engineer2", "Денис Котов", "engineer", "SECOND_ENGINEER")
     ]:
         users.append(create("create_user", username=login, full_name=name, role_code=role,
-                            password_hash=generate_password_hash(os.environ[f"DEMO_{key}_PASSWORD"])))
+                            password_hash=new_password_hash(os.environ[f"DEMO_{key}_PASSWORD"])))
     racks = []
     for building in ["Главный корпус", "Лабораторный корпус"]:
         root = create("create_location", name=building)

@@ -68,7 +68,7 @@ class Registration(QDialog):
     def save(self):
         try:
             self.inventory.register(self.login.text(),self.person.text(),self.password.text(),self.repeat.text())
-        except (ValueError,psycopg.Error) as exc:
+        except (ValueError, KeyError, psycopg.Error) as exc:
             self.notice.setText(error_text(exc))
             self.notice.show()
             return

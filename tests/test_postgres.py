@@ -1,7 +1,12 @@
+import csv
+import io
 import os
+import tempfile
 import unittest
-from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
@@ -14,7 +19,7 @@ from app.queries.catalog import SCREENS
 from app.queries.reports import REPORTS
 from app.services.database import call, change, new_password_hash, rows, sign_in
 from app.services.permissions import allowed_for
-from desktop.data import AccessError, Inventory
+from desktop.data import AccessError, Inventory, export_csv
 
 TEST_DB = "netinfra_test"
 
@@ -462,6 +467,64 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.status_code,302)
         self.assertTrue(response.location.endswith("/login"))
 
+    def test_only_code_fields_are_translated(self):
+        self.login("admin", "ADMIN")
+        page = self.client.get("/list/users?q=admin").get_data(as_text=True)
+        self.assertIn(">admin</a>", page)
+        self.assertRegex(page, r"<td>\s*Администратор\s*</td>")
+
+    def test_ticket_export_preserves_title_and_deadline(self):
+        self.login("admin", "ADMIN")
+        inventory = Inventory(TEST_DB)
+        self.assertTrue(inventory.login("admin", os.environ["DEMO_ADMIN_PASSWORD"]))
+        self.addCleanup(inventory.logout)
+        device = inventory.listing("devices", "NET-001", 0, "in_service")[0]
+        deadline = datetime(2030, 3, 5, 9, 15, tzinfo=timezone.utc)
+        response = self.client.post("/action/create_request", data={
+            "csrf": self.token(), "submission_key": str(uuid4()), "device_id": device["id"],
+            "title": "new", "description": "Проверка выгрузки", "request_type": "fault",
+            "priority": "normal", "due_at": deadline.isoformat(),
+        })
+        self.assertEqual(response.status_code, 302)
+        ticket = int(response.location.rsplit("/", 1)[1])
+        self.assertEqual(inventory.get("requests", ticket)["due_at"], deadline)
+        page = self.client.get("/list/requests", query_string={"q": f"№ {ticket}"}).get_data(as_text=True)
+        self.assertIn(f'href="/card/requests/{ticket}"', page)
+        self.assertRegex(page, r"<td>\s*new\s*</td>")
+        self.assertIn('class="badge new">Новая</span>', page)
+
+        def exported_ticket(content):
+            records = csv.DictReader(io.StringIO(content.decode("utf-8-sig")), delimiter=";")
+            return next(row for row in records if row["№"] == str(ticket))
+
+        response = self.client.get("/reports?kind=open&format=csv")
+        self.assertEqual(response.status_code, 200)
+        web_ticket = exported_ticket(response.data)
+        self.assertEqual(web_ticket["Тема"], "new")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "open.csv"
+            export_csv(path, REPORTS["open"][1].split(), inventory.report("open"))
+            self.assertEqual(exported_ticket(path.read_bytes()), web_ticket)
+
+    def test_stock_port_and_retired_device_actions(self):
+        self.login("admin", "ADMIN")
+        with connection("migrator") as conn:
+            admin = one(conn, "SELECT id FROM report.v_users WHERE username='admin'")
+            data = dict(device_data(conn), lifecycle_status="stock")
+            device = call(conn, "register_device", admin, data)
+            call(conn, "add_interface", admin, dict(device_id=device, name="eth0", kind="physical"))
+        url = f"/card/devices/{device}"
+        page = self.client.get(url).get_data(as_text=True)
+        self.assertIn("Недоступен", page)
+        self.assertNotIn("Подключить →", page)
+        with connection("migrator") as conn:
+            call(conn, "retire_device", admin, {"expected_version": 1}, device)
+        for tab, action in [("requests", "create_request"), ("plans", "create_maintenance_task"),
+                            ("connections", "connect_ports")]:
+            response = self.client.get(url, query_string={"tab": tab})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(f"/action/{action}", response.get_data(as_text=True))
+
     def test_address_filter_pagination(self):
         from unittest.mock import patch
         from html import unescape
@@ -491,8 +554,8 @@ class WebTests(unittest.TestCase):
         for key in REPORTS:
             with self.subTest(report=key):
                 self.assertEqual(self.client.get("/reports?kind="+key).status_code,200)
-                csv = self.client.get("/reports?format=csv&kind="+key)
-                self.assertEqual(csv.status_code,200)
-                self.assertTrue(csv.data.startswith(b"\xef\xbb\xbf"))
+                download = self.client.get("/reports?format=csv&kind="+key)
+                self.assertEqual(download.status_code, 200)
+                self.assertTrue(download.data.startswith(b"\xef\xbb\xbf"))
         for tab in ["main","interfaces","connections","addresses","requests","plans","history"]:
             self.assertEqual(self.client.get("/card/devices/1?tab="+tab).status_code,200)

@@ -1,13 +1,16 @@
 import hmac
 import os
 import secrets
-from datetime import datetime
-from flask import Flask, abort, g, redirect, render_template, request, session, url_for
-import psycopg
 
-from .config import database_config, timezone
-from .queries.catalog import ACTIONS, ADMIN, CODES, LABELS, NETWORK, SCREENS
+import psycopg
+from flask import Flask, abort, g, redirect, render_template, request, session, url_for
+from werkzeug.exceptions import HTTPException
+
+from .config import database_config
+from .queries.catalog import ACTIONS, ADMIN, LABELS, NETWORK, SCREENS
 from .services.database import rows
+from .services.permissions import ACTION_SCREEN
+from .services.presentation import display
 
 
 def create_app(config=None):
@@ -16,8 +19,9 @@ def create_app(config=None):
                             SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                             SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE")=="1", MAX_CONTENT_LENGTH=512*1024)
     app.config.update(config or {})
-    from .routes.web import bp, allowed, action_form, record, ACTION_SCREEN
+    from .routes.web import bp, allowed, action_form, record
     app.register_blueprint(bp)
+    app.add_template_filter(display)
 
     @app.before_request
     def session_user():
@@ -38,21 +42,13 @@ def create_app(config=None):
         if not g.user and request.endpoint != "web.login":
             return redirect(url_for("web.login"))
 
-    @app.template_filter("display")
-    def display(value):
-        if value is None or value == "":
-            return "—"
-        if isinstance(value, bool):
-            return "Да" if value else "Нет"
-        if isinstance(value, datetime):
-            return value.astimezone(timezone()).strftime("%d.%m.%Y %H:%M")
-        return CODES.get(str(value), str(value))
-
     def page_url(number):
         params = {**request.args.to_dict(), **request.view_args, "page": number}
         return url_for(request.endpoint, **params)
 
-    app.jinja_env.globals.update(screens=SCREENS, labels=LABELS, actions=ACTIONS, allowed=allowed, network=NETWORK, admin=ADMIN, page_url=page_url)
+    app.jinja_env.globals.update(screens=SCREENS, labels=LABELS, actions=ACTIONS, allowed=allowed,
+                                 network=NETWORK, admin=ADMIN, page_url=page_url)
+
     @app.errorhandler(psycopg.Error)
     def database_error(exc):
         state = exc.sqlstate or ""
@@ -77,14 +73,12 @@ def create_app(config=None):
             return action_form(name,record(ACTION_SCREEN[name],ident) if ident else {},message),status
         return render_template("error.html", title="Операция не выполнена", message=message or "Ошибка обращения к базе данных."), status
 
-    from werkzeug.exceptions import HTTPException
     @app.errorhandler(HTTPException)
     def http_error(exc):
-        message = exc.description if not exc.description.isascii() else {403:"Недостаточно прав.",404:"Страница не найдена."}.get(exc.code,"Некорректный запрос.")
-        if exc.code==400 and request.endpoint=="web.action" and g.user and request.form.get("csrf")==session.get("csrf"):
-            name=request.view_args["name"]
-            ident=request.view_args.get("ident")
-            if name in ACTION_SCREEN and allowed(name):
-                return action_form(name,record(ACTION_SCREEN[name],ident) if ident else {},message),400
+        message = exc.description
+        if message.isascii():
+            defaults = {403: "Недостаточно прав.", 404: "Страница не найдена."}
+            message = defaults.get(exc.code, "Некорректный запрос.")
         return render_template("error.html", title="Операция не выполнена", message=message), exc.code
+
     return app

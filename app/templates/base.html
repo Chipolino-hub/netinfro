@@ -9,6 +9,6 @@
 ('Обслуживание',url_for('web.listing',section='plans'),section=='plans'),
 ('Отчёты',url_for('web.reports'),request.endpoint=='web.reports')] %}<a href="{{href}}" class="{{'active' if active}}">{{caption}}</a>{% endfor %}
 {% if g.user.role_code=='admin' %}<a class="{{'active' if section in admin}}" href="{{url_for('web.listing',section='users')}}">Администрирование</a>{% endif %}</nav>
-<footer><b>{{ g.user.full_name }}</b><small>{{ g.user.role_code|display }}</small><form action="{{url_for('web.logout')}}" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><button class="plain">Выйти</button></form></footer></aside>{% endif %}
+<footer><b>{{ g.user.full_name }}</b><small>{{ g.user.role_code|display('role_code') }}</small><form action="{{url_for('web.logout')}}" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><button class="plain">Выйти</button></form></footer></aside>{% endif %}
 <main class="{{'guest' if not g.user}}">{% for category,msg in get_flashed_messages(with_categories=true) %}<p class="notice {{category}}" role="status">{{msg}}</p>{% endfor %}
 {% block body %}{% endblock %}</main></body></html>

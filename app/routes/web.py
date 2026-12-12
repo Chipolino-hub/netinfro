@@ -1,19 +1,23 @@
-import csv
 import io
 import secrets
 from datetime import datetime
 from uuid import uuid4
 
 from flask import Blueprint, Response, abort, current_app, flash, g, redirect, render_template, request, session, url_for
+
 from app.config import timezone
-from app.queries.catalog import ACTIONS, ADMIN_SCREENS, ENUMS, LABELS, LOOKUPS, SCREENS
+from app.queries.catalog import ACTIONS, ADMIN_SCREENS, CODES, ENUMS, LABELS, LOOKUPS, SCREENS, search_filter
+from app.queries.details import RELATED, available_ports, device_ports, history_fields, references
 from app.queries.reports import REPORTS, period
-from app.queries.details import history_fields, references
-from app.services.database import change, new_password_hash, rows, sign_in
+from app.services.database import change, rows, sign_in
+from app.services.forms import action_data, field_options, work_requests
 from app.services.permissions import ACTION_SCREEN, allowed_for
+from app.services.presentation import write_csv
 
 bp = Blueprint("web", __name__)
 PAGE = 25
+
+
 def allowed(name, row=None):
     return allowed_for(g.user, name, row)
 
@@ -87,27 +91,14 @@ FILTERS = {"devices":{"location_id":"%s::bigint=ANY(ancestors)", "device_type_id
 
 
 def choices(key, action="", current=None):
-    if key in ENUMS:
-        return [(v, v if v not in ("true","false") else ("Да" if v=="true" else "Нет")) for v in ENUMS[key].split()]
-    if key=="status":
-        return [(v,v) for v in "new in_progress waiting closed cancelled".split()]
-    if key in ("is_free","overdue"):
-        return [("true","Да"),("false","Нет")]
-    view, label, where = LOOKUPS[key]
-    params = []
-    if key=="responsible_user_id" and "maintenance_task" in action:
-        where += " AND role_code IN ('admin','engineer')"
-        if g.user["role_code"]!="admin":
-            where += " AND id=%s"
-            params.append(g.user["id"])
-    if key=="request_id" and g.user["role_code"]!="admin":
-        where += " AND assigned_to=%s"
-        params.append(g.user["id"])
-    if current is not None and key in ("model_id","manufacturer_id","device_type_id","parent_id"):
-        where = f"({where}) OR id=%s"
-        params.append(current)
-    value = "id::text || ':' || row_version" if key=="request_id" and action=="add_work_log" else "id"
-    return [(r["value"],r["label"]) for r in rows(f"SELECT {value} AS value,{label} AS label FROM report.{view} WHERE {where} ORDER BY label,id", params)]
+    if key == "status":
+        return [(code, CODES[code]) for code in ("new", "in_progress", "waiting", "closed", "cancelled")]
+    if key in ("is_free", "overdue"):
+        return [("true", "Да"), ("false", "Нет")]
+    if key == "request_id" and action == "add_work_log":
+        return [(f"{row['id']}:{row['row_version']}", f"№ {row['id']} · {row['title']}")
+                for row in work_requests(g.user, rows)]
+    return field_options(key, action, current, g.user, rows)
 
 
 @bp.get("/list/<section>")
@@ -116,17 +107,12 @@ def listing(section):
     filters, params, fields = [], [], {}
     search = request.args.get("q","").strip()
     if search:
-        terms = [f"{k} ILIKE %s" for k in s.search.split()]
-        if section=="addresses":
-            terms += ["host(address) LIKE %s","network::text ILIKE %s"]
-        filters.append("("+" OR ".join(terms)+")")
-        params.extend(["%"+search+"%"]*len(s.search.split()))
-        if section=="addresses":
-            params.extend([search+"%","%"+search+"%"])
+        condition, params = search_filter(section, search)
+        filters.append(condition)
     for key, condition in FILTERS.get(section,{}).items():
         fields[key] = choices(key)
         if key=="lifecycle_status":
-            fields[key].append(("retired","retired"))
+            fields[key].append(("retired", CODES["retired"]))
         if request.args.get(key):
             filters.append(condition)
             params.append(request.args[key])
@@ -139,36 +125,27 @@ def listing(section):
     return render_template("list.html", title=s.title, section=section,s=s, fields=fields, data=data[:PAGE],page=page,more=len(data)>PAGE)
 
 
-TABS = {
-    "devices":{"interfaces":("v_interfaces","device_id=%s"),"connections":("v_active_connections","%s IN (device_a,device_b)"),
-               "addresses":("v_ip_assignments","device_id=%s"),"requests":("v_request_list","device_id=%s"),
-               "plans":("v_maintenance_schedule","device_id=%s"),"history":("v_device_history","device_id=%s")},
-    "requests":{"works":("v_work","request_id=%s"),"history":("v_request_history","request_id=%s")}
-}
-
-
 @bp.get("/card/<section>/<int:ident>")
-def card(section,ident):
-    row = record(section,ident)
-    tab = request.args.get("tab","main")
-    data, columns = [], []
+def card(section, ident):
+    row = record(section, ident)
+    tab = request.args.get("tab", "main")
+    tabs = RELATED.get(section, {})
+    if tab != "main" and tab not in tabs:
+        abort(404)
+
+    data, columns, interfaces = [], [], []
     page = get_page()
-    if tab!="main":
-        if tab not in TABS.get(section,{}):
-            abort(404)
-        view, condition = TABS[section][tab]
+    if section == "devices" and tab in ("main", "interfaces"):
+        interfaces = device_ports(ident)
+    elif tab != "main":
+        view, condition = tabs[tab]
         data = rows(f"SELECT * FROM report.{view} WHERE {condition} ORDER BY id DESC LIMIT %s OFFSET %s",
-                    (ident,PAGE+1,(page-1)*PAGE))
-        columns = SCREENS[tab].columns.split() if tab in SCREENS else ["occurred_at","actor","entity_type","action","changes","comment"]
-    if tab=="history":
-        history_fields(data)
-    interfaces = []
-    if section=="devices" and tab in ("main","interfaces"):
-        interfaces = rows("""SELECT i.*,c.id AS link_id,
-            CASE WHEN c.port_a=i.id THEN c.endpoint_b ELSE c.endpoint_a END AS peer,
-            CASE WHEN c.port_a=i.id THEN c.device_b ELSE c.device_a END AS peer_device
-            FROM report.v_interfaces i LEFT JOIN report.v_active_connections c ON i.id IN (c.port_a,c.port_b)
-            WHERE i.device_id=%s ORDER BY i.name,i.id""",(ident,))
+                    (ident, PAGE + 1, (page - 1) * PAGE))
+        if tab == "history":
+            history_fields(data)
+            columns = ["occurred_at", "actor", "entity_type", "action", "changes", "comment"]
+        else:
+            columns = SCREENS[tab].columns.split()
     title = row.get("title") or row.get("name") or row.get("work_type") or row.get("port_name") or SCREENS[section].title
     related = references(row)
     details = set(LABELS).difference({"id","row_version","submission_key","device_a","device_b","endpoint_a","endpoint_b",
@@ -178,7 +155,7 @@ def card(section,ident):
         details -= {"name","inventory_number","model_id","location_id","responsible_user_id","lifecycle_status","technical_condition"}
     elif section=="requests":
         details -= {"title","status","priority","description","resolution","due_at","assigned_to","device_id","inventory_number"}
-    return render_template("card.html",related=related,detail_fields=details, title=title, section=section,row=row,s=SCREENS[section], tabs=TABS.get(section,{}),tab=tab,interfaces=interfaces,
+    return render_template("card.html",related=related,detail_fields=details, title=title, section=section,row=row,s=SCREENS[section], tabs=tabs,tab=tab,interfaces=interfaces,
                            data=data[:PAGE],columns=columns,page=page,more=len(data)>PAGE)
 
 
@@ -194,35 +171,20 @@ def action(name,ident):
     if create != (ident is None):
         abort(404)
     row = record(section,ident) if ident is not None else {}
-    if row and request.method=="GET" and not allowed(name,row):
+    # A repeated plan submission can return its existing ticket. PostgreSQL checks the row on POST.
+    if row and request.method == "GET" and not allowed(name, row):
         abort(403)
-    fields = ACTIONS[name][1].split()
-    if request.method=="POST":
-        payload = {}
-        for field in fields:
-            key = field.rstrip("?")
-            raw = request.form.get(key,"")
-            value = raw if key=="password" else raw.strip()
-            if not value and not field.endswith("?"):
-                abort(400, "Заполните поле «"+LABELS[key]+"».")
-            if value and key in ("planned_at","due_at"):
-                try:
-                    value = datetime.fromisoformat(value).replace(tzinfo=timezone()).isoformat()
-                except ValueError:
-                    abort(400, "Проверьте дату и время.")
-            if key=="password":
-                try:
-                    payload["password_hash"] = new_password_hash(value)
-                except ValueError as exc:
-                    return action_form(name,row,str(exc)),400
-            else:
-                payload[key] = value or None
+    if request.method == "POST":
+        try:
+            payload = action_data(name, request.form)
+        except ValueError as exc:
+            return action_form(name, row, str(exc)), 400
         payload["expected_version"] = request.form.get("expected_version") or None
         if name=="add_work_log":
             try:
                 payload["request_id"],payload["expected_version"] = payload["request_id"].split(":")
             except ValueError:
-                abort(400,"Перечитайте форму записи работы.")
+                return action_form(name, row, "Перечитайте форму записи работы."), 400
         if name=="create_request":
             payload["submission_key"] = request.form.get("submission_key")
         if name=="connect_ports":
@@ -242,12 +204,10 @@ def action_form(name,row,error=None):
     section = ACTION_SCREEN[name]
     fields = ACTIONS[name][1].split()
     submitted = request.form if request.method=="POST" else request.args
-    available_ports = []
+    ports = []
     selection = {}
-    if name=="connect_ports":
-        available_ports = rows("""SELECT i.id,i.name,i.device_id,d.inventory_number||' · '||d.name AS device
-            FROM report.v_interfaces i JOIN report.v_device_inventory d ON d.id=i.device_id
-            WHERE i.is_free ORDER BY d.inventory_number,i.name""")
+    if name == "connect_ports":
+        ports = available_ports()
         selection = {key:submitted.get(key,"") for key in ("device_a","port_a","device_b","port_b")}
         fields = [field for field in fields if field not in ("port_a","port_b")]
     controls = []
@@ -264,7 +224,7 @@ def action_form(name,row,error=None):
         controls.append((key,value if value is not None else "",options,not field.endswith("?")))
     return render_template("form.html",title=ACTIONS[name][0],section=section,row=row,controls=controls,submission=submitted.get("submission_key") or str(uuid4()),name=name,
                            expected=submitted.get("expected_version",row.get("row_version","")),error=error,
-                           available_ports=available_ports,selection=selection)
+                           available_ports=ports, selection=selection)
 
 
 @bp.get("/reports")
@@ -281,13 +241,7 @@ def reports():
     page = get_page()
     if request.args.get("format")=="csv":
         output = io.StringIO(newline="")
-        writer = csv.writer(output,delimiter=";")
-        writer.writerow([LABELS[c] for c in columns])
-        from flask import current_app
-        display = current_app.jinja_env.filters["display"]
-        for row in rows(query,params):
-            values = [display(row[c]) for c in columns]
-            writer.writerow(["'"+v if v.lstrip().startswith(("=","+","-","@")) or v.startswith(("\t","\r","\n")) else v for v in values])
+        write_csv(output, columns, rows(query, params))
         return Response("\ufeff"+output.getvalue(),mimetype="text/csv",headers={"Content-Disposition":f"attachment; filename=netinfra-{key}.csv"})
     data = rows(query+" LIMIT %s OFFSET %s",(*params,PAGE+1,(page-1)*PAGE))
     return render_template("reports.html",title="Отчёты",report_title=title,options=REPORTS,key=key,data=data[:PAGE],columns=columns,

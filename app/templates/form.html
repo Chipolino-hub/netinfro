@@ -3,7 +3,7 @@
 <form class="editor" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="expected_version" value="{{expected}}"><input type="hidden" name="submission_key" value="{{submission}}">
 {% if name=='connect_ports' %}{% include 'endpoints.html' %}{% endif %}
 {% for k,value,options,required in controls %}<label>{{labels[k]}}{% if not required %}<small>необязательно</small>{% endif %}
-{% if options is not none %}<select name="{{k}}" {{'required' if required}}>{% if not required or not options %}<option value="">—</option>{% endif %}{% for v,label in options %}<option value="{{v}}" {{'selected' if value|string==v|string}}>{{label|display}}</option>{% endfor %}</select>
+{% if options is not none %}<select name="{{k}}" {{'required' if required}}>{% if not required or not options %}<option value="">—</option>{% endif %}{% for v,label in options %}<option value="{{v}}" {{'selected' if value|string==v|string}}>{{label}}</option>{% endfor %}</select>
 {% elif k in ('description','comment','resolution','result','reason') %}<textarea name="{{k}}" rows="3" {{'required' if required}}>{{value}}</textarea>
 {% else %}<input name="{{k}}" type="{{'datetime-local' if k in ('planned_at','due_at') else 'date' if k.endswith('_date') else 'password' if k=='password' else 'number' if k in ('speed_mbps','duration_minutes') else 'text'}}" value="{{value}}" {{'min=1' if k in ('speed_mbps','duration_minutes')}} {{'required' if required}}>{% endif %}</label>{% endfor %}
 <div class="buttons"><button>{{title}}</button><a href="{{url_for('web.card',section=section,ident=row.id) if row else url_for('web.listing',section=section)}}">Отмена</a></div></form>{% endblock %}

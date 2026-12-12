@@ -1,5 +1,45 @@
 from app.services.database import rows
 
+
+RELATED = {
+    "devices": {
+        "interfaces": ("v_interfaces", "device_id=%s"),
+        "connections": ("v_active_connections", "%s IN (device_a,device_b)"),
+        "addresses": ("v_ip_assignments", "device_id=%s"),
+        "requests": ("v_request_list", "device_id=%s"),
+        "plans": ("v_maintenance_schedule", "device_id=%s"),
+        "history": ("v_device_history", "device_id=%s"),
+    },
+    "requests": {
+        "works": ("v_work", "request_id=%s"),
+        "history": ("v_request_history", "request_id=%s"),
+    },
+}
+
+
+def device_ports(device_id, read=rows):
+    return read("""
+        SELECT i.*, c.id AS link_id,
+               CASE WHEN c.port_a=i.id THEN c.endpoint_b ELSE c.endpoint_a END AS peer,
+               CASE WHEN c.port_a=i.id THEN c.device_b ELSE c.device_a END AS peer_device,
+               CASE WHEN i.is_archived THEN 'Архивирован'
+                    WHEN c.id IS NOT NULL THEN 'Подключён'
+                    WHEN i.is_free THEN 'Свободен'
+                    ELSE 'Недоступен' END AS port_status
+        FROM report.v_interfaces i
+        LEFT JOIN report.v_active_connections c ON i.id IN (c.port_a,c.port_b)
+        WHERE i.device_id=%s ORDER BY i.kind='logical', i.name, i.id
+    """, (device_id,))
+
+
+def available_ports(read=rows):
+    return read("""
+        SELECT i.id, i.device_id, i.name, d.inventory_number || ' · ' || d.name AS device
+        FROM report.v_interfaces i JOIN report.v_device_inventory d ON d.id=i.device_id
+        WHERE i.is_free ORDER BY d.inventory_number, i.name
+    """)
+
+
 # Labels and read-only views for references shown on object cards.
 REFERENCES = {
     "device_id": ("devices", "v_device_inventory", "inventory_number || ' · ' || name"),

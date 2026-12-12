@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (
 
 from app.queries.catalog import ACTIONS, ADMIN, CODES, ENUMS, NETWORK, SCREENS
 from app.queries.reports import REPORTS, period
-from desktop.data import Inventory, display, error_text, export_csv
+from app.services.presentation import display
+from desktop.data import Inventory, error_text, export_csv
 from desktop.dialogs import Editor, LoginSettings, Registration
 from desktop.records import Record
 from desktop.widgets import app_icon, brand, button, dialog_header, label, panel, replace, table
@@ -23,7 +24,7 @@ NAVIGATION = (
 )
 EMPLOYEE_NAVIGATION = (("report_fault","Сообщить о неисправности"),("my_requests","Мои заявки"))
 GROUPS = {
-    "network": ("interfaces", *NETWORK[1:]),
+    "network": NETWORK,
     "requests": ("requests","works"),
     "admin": ADMIN,
 }

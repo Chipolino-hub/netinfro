@@ -6,7 +6,9 @@ from PySide6.QtWidgets import (
 import psycopg
 
 from app.queries.catalog import ACTIONS, ADMIN, LABELS, SCREENS
-from desktop.data import RELATED, display, error_text
+from app.queries.details import RELATED
+from app.services.presentation import display
+from desktop.data import error_text
 from desktop.widgets import button, dialog_header, label, panel, replace, table
 
 
@@ -24,6 +26,11 @@ FIELDS = {
     "manufacturers": "name is_active",
     "types": "name is_active",
     "models": "name manufacturer_id device_type_id description is_active",
+}
+
+HEADER_ACTIONS = {
+    "devices": {"update_device"},
+    "requests": {"assign_request", "claim_request", "start_request", "resume_request", "close_request"},
 }
 
 
@@ -57,10 +64,11 @@ class Record(QWidget):
                 chips.addWidget(label(display(value,key),role))
         chips.addStretch()
         layout.addLayout(chips)
-        if section=="devices" or section=="requests":
+        if section in HEADER_ACTIONS:
             actions = QHBoxLayout()
             actions.setSpacing(7)
-            self.form_actions(actions, primary_only=True)
+            for control in self.action_buttons(header=True):
+                actions.addWidget(control)
             actions.addStretch()
             layout.addLayout(actions)
         self.tabs = QTabWidget()
@@ -69,8 +77,6 @@ class Record(QWidget):
         for tab in RELATED.get(section,{}):
             self.tabs.addTab(Related(self,tab),"История" if tab=="history" else "Порты" if tab=="interfaces" else SCREENS[tab].title)
         self.tabs.currentChanged.connect(self.load_tab)
-        if section=="devices":
-            self.tabs.setCurrentIndex(0)
 
     def load_tab(self,index):
         page = self.tabs.widget(index)
@@ -80,16 +86,16 @@ class Record(QWidget):
     def edit(self,name,record=None,initial=None):
         self.workspace.edit(name,record,initial)
 
-    def form_actions(self,layout,primary_only=False):
-        section,record = self.section,self.record
-        primary = {"register_device","update_device","assign_request","claim_request","start_request","resume_request","close_request"}
-        for action in SCREENS[section].actions.split():
-            if self.inventory.allowed(action,record) and ((action in primary) == primary_only if section in {"devices","requests"} else True):
-                layout.addWidget(button(ACTIONS[action][0],lambda checked=False,a=action:self.edit(a,record),
-                                        "primary" if action in {"update_device","start_request","close_request"} else None))
-        if primary_only and section=="requests" and record["status"]=="in_progress" and self.inventory.allowed("pause_request",record):
-            initial = {"request_id":self.ident,"request_version":record["row_version"]}
-            layout.addWidget(button("Записать работу",lambda:self.edit("add_work_log",initial=initial),"primary"))
+    def action_buttons(self, *, header):
+        header_actions = HEADER_ACTIONS.get(self.section, ())
+        for action in SCREENS[self.section].actions.split():
+            if (action in header_actions) != header or not self.inventory.allowed(action, self.record):
+                continue
+            role = "primary" if action in {"update_device", "start_request", "close_request"} else None
+            yield button(ACTIONS[action][0], lambda checked=False, name=action: self.edit(name, self.record), role)
+        if header and self.section == "requests" and self.inventory.allowed("add_work_log", self.record):
+            initial = {"request_id": self.ident, "request_version": self.record["row_version"]}
+            yield button("Записать работу", lambda: self.edit("add_work_log", initial=initial), "primary")
 
     def summary(self):
         view = QWidget()
@@ -132,14 +138,9 @@ class Record(QWidget):
             actions.addStretch()
             layout.addLayout(actions)
         optional = QGridLayout()
-        group = QWidget()
-        group.setLayout(optional)
-        buffer = QHBoxLayout()
-        self.form_actions(buffer)
-        while buffer.count():
-            pos = optional.count()
-            optional.addWidget(buffer.takeAt(0).widget(),pos//3,pos%3)
-        layout.addWidget(group)
+        for index, control in enumerate(self.action_buttons(header=False)):
+            optional.addWidget(control, index // 3, index % 3)
+        layout.addLayout(optional)
         layout.addStretch()
         return view
 
@@ -159,26 +160,22 @@ class Related(QWidget):
         self.configure()
 
     def configure(self):
-        for section,action in [
-            ("interfaces","add_interface"),("connections","connect_ports"),
-            ("requests","create_request"),("plans","create_maintenance_task"),("works","add_work_log"),
-        ]:
-            if self.section != section or not self.inventory.allowed(action):
-                continue
-            entry = self.record.record
-            if self.record.section=="devices" and entry["lifecycle_status"]=="retired":
-                continue
-            if section=="works":
-                if entry["status"]!="in_progress" or not self.inventory.allowed("pause_request",entry):
-                    continue
-                defaults = {"request_id":entry["id"],"request_version":entry["row_version"]}
-            elif section=="connections":
-                defaults = {"device_a":entry["id"]}
-            else:
-                defaults = {"device_id":entry["id"]}
-            self.toolbar.addWidget(button(ACTIONS[action][0],lambda checked=False,a=action,v=defaults:self.record.edit(a,initial=v),"primary"))
+        entry = self.record.record
+        if self.section in {"interfaces", "connections", "requests", "plans", "works"}:
+            action = SCREENS[self.section].create
+            if self.inventory.allowed(action, entry):
+                self.toolbar.addWidget(button(ACTIONS[action][0], self.create_related, "primary"))
         self.toolbar.addStretch()
         self.toolbar.addWidget(button("Обновить",self.reload))
+
+    def create_related(self):
+        if self.section == "works":
+            defaults = {"request_id": self.record.ident, "request_version": self.record.record["row_version"]}
+        elif self.section == "connections":
+            defaults = {"device_a": self.record.ident}
+        else:
+            defaults = {"device_id": self.record.ident}
+        self.record.edit(SCREENS[self.section].create, initial=defaults)
 
     def reload(self):
         try:

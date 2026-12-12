@@ -6,10 +6,10 @@ from PySide6.QtWidgets import (
 )
 
 from app.queries.catalog import LABELS
+from app.services.presentation import display
 
 EXTRA_LABELS = {"port_status":"Статус порта", "peer":"Другой конец", "summary":"Изменения",
                 "field":"Поле", "old":"Было", "new":"Стало"}
-from desktop.data import display
 
 
 def label(text, role=None):
