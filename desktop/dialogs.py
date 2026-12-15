@@ -172,7 +172,11 @@ class Editor(QDialog):
         buttons.addWidget(self.submit)
         layout.addWidget(footer)
         ideal_height = layout.sizeHint().height() - scroll.sizeHint().height() + self.form.sizeHint().height() + 14
-        self.resize(620,min(ideal_height,self.screen().availableGeometry().height()-64,720))
+        screen = self.screen().availableGeometry()
+        width = 620
+        if "device_id" in self.fields or action == "connect_ports":
+            width = min(850, screen.width() - 48)
+        self.resize(width, min(ideal_height, screen.height() - 64, 720))
         if action=="connect_ports":
             self.update_connection()
         first = next(iter(self.fields.values()),None)
@@ -204,6 +208,7 @@ class Editor(QDialog):
                 self.date_switches[key] = switch
         elif key in ENUMS or key in LOOKUPS:
             field = QComboBox()
+            field.setObjectName(key)
             field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             field.setMinimumContentsLength(18)
             if key=="request_id" and self.action=="add_work_log":
@@ -245,6 +250,10 @@ class Editor(QDialog):
         field.addItem(placeholder,None)
         for ident,title in options:
             field.addItem(title,ident)
+            field.setItemData(field.count()-1, title, Qt.ItemDataRole.ToolTipRole)
+        if options and field.objectName() in {"device_a", "device_b", "device_id"}:
+            width = max(field.fontMetrics().horizontalAdvance(title) for _, title in options) + 52
+            field.view().setMinimumWidth(min(width, field.screen().availableGeometry().width() - 48))
         index = field.findData(value)
         field.setCurrentIndex(max(0,index))
         field.blockSignals(False)

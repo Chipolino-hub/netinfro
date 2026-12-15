@@ -446,7 +446,7 @@ class Catalog(QWidget):
 
     def set_section(self,section,initial=None):
         self.section = section
-        hints = {"addresses":"IP, интерфейс или подсеть","devices":"Инвентарный номер, название, модель, тип или место",
+        hints = {"addresses":"IP, интерфейс или подсеть","devices":"Номер, название, производитель, модель, тип или место",
                  "requests":"Номер, тема или оборудование"}
         self.search.setPlaceholderText(hints.get(section,f"Поиск · {SCREENS[section].title.lower()}"))
         self.filter.blockSignals(True)

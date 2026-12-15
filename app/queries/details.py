@@ -35,7 +35,7 @@ def device_ports(device_id, read=rows):
 def available_ports(read=rows):
     return read("""
         SELECT i.id, i.device_id, i.name, d.inventory_number || ' · ' || d.name AS device
-        FROM report.v_interfaces i JOIN report.v_device_inventory d ON d.id=i.device_id
+        FROM report.v_interfaces i JOIN report.v_device_choices d ON d.id=i.device_id
         WHERE i.is_free ORDER BY d.inventory_number, i.name
     """)
 

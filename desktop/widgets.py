@@ -98,13 +98,20 @@ def table(columns, records, open_row=None):
     header.setMinimumSectionSize(80)
     header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
     widths = {"id": 80, "overdue": 115, "count": 110, "inventory_number": 165, "device_type": 165}
+    if "title" in columns and "priority" in columns:
+        widths.update(title=280, status=108, priority=110)
+    if "duration_minutes" in columns:
+        widths.update(description=350, result=240)
+    if "description" in columns or "location" in columns and "model" in columns:
+        grid.verticalHeader().setMinimumSectionSize(36)
+        grid.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
     long_fields = {"name", "title", "work_type", "summary", "path", "location", "description"}
     for col,key in enumerate(columns):
         grid.setColumnWidth(col, widths.get(key, 210 if key in long_fields else 145))
     if "full_name" in columns:
         header.setSectionResizeMode(columns.index("full_name"), QHeaderView.ResizeMode.Stretch)
-    elif columns[0] == "location":
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    elif "location" in columns:
+        header.setSectionResizeMode(columns.index("location"), QHeaderView.ResizeMode.Stretch)
     else:
         header.setStretchLastSection(True)
     for index, record in enumerate(records):

@@ -80,6 +80,21 @@ class DatabaseTests(unittest.TestCase):
         self.refused(lambda:self.run_op("update_location",dict(name="Цикл",parent_id=rack,is_active=True),root),["P0001"])
         self.refused(lambda:self.run_op("create_location",dict(name="Лишний уровень",parent_id=rack)),["P0001"])
 
+    def test_device_choice_tracks_room_and_retirement(self):
+        data = device_data(self.conn)
+        device = self.run_op("register_device", data)
+        building = self.run_op("create_location", {"name": uuid4().hex})
+        room = self.run_op("create_location", {"name": "Аудитория 214", "parent_id": building})
+        rack = self.run_op("create_location", {"name": "Шкаф ТК-9", "parent_id": room})
+        self.run_op("move_device", dict(location_id=rack, expected_version=1), device)
+        item = self.conn.execute("SELECT name FROM report.v_device_choices WHERE id=%s", (device,)).fetchone()
+        model = one(self.conn, "SELECT name FROM report.v_models WHERE id=%s", (data["model_id"],))
+        self.assertIn(model, item["name"])
+        self.assertTrue(item["name"].endswith(" — Аудитория 214"))
+        self.assertNotIn("ТК-9", item["name"])
+        self.run_op("retire_device", {"expected_version": 2}, device)
+        self.assertFalse(one(self.conn, "SELECT EXISTS(SELECT FROM report.v_device_choices WHERE id=%s)", (device,)))
+
     def test_link_cardinality_at_commit(self):
         # Independent transaction closes at COMMIT with an unfinished cable.
         with self.assertRaises(psycopg.errors.RaiseException):
@@ -375,10 +390,16 @@ class EmployeeAccessTests(unittest.TestCase):
         initial = self.admin.demo_enabled()
         self.addCleanup(self.admin.set_demo_enabled,initial)
         self.admin.set_demo_enabled(True)
+        from app.queries.catalog import ENUMS
+        self.assertEqual(set(ENUMS["role_code"].split()), {"admin", "engineer", "observer", "employee"})
         for role in ("employee","engineer","observer","admin"):
             demo = Inventory(TEST_DB)
             self.assertTrue(demo.quick_login(role))
             self.assertEqual(demo.user["role_code"],role)
+            self.assertEqual(demo.allowed("report_fault"), role == "employee")
+            self.assertEqual(demo.allowed("create_request"), role in {"engineer", "admin"})
+            self.assertEqual(demo.allowed("assign_request"), role == "admin")
+            self.assertEqual(demo.allowed("retire_device"), role == "admin")
             if role!="admin":
                 with self.assertRaises(AccessError):
                     demo.set_demo_enabled(False)
@@ -438,6 +459,11 @@ class EmployeeAccessTests(unittest.TestCase):
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
             first.read("SELECT id FROM core.service_requests")
         self.assertFalse(rows("SELECT * FROM report.v_request_list",config=self.config))
+        self.assertFalse(rows("SELECT * FROM report.v_device_choices",config=self.config))
+        self.assertFalse(first.read("SELECT * FROM report.v_device_inventory"))
+        self.assertEqual(set(first.read("SELECT * FROM report.v_device_choices LIMIT 1")[0]),
+                         {"id", "inventory_number", "name"})
+        self.assertEqual(first.choices("device_id", "report_fault"), self.admin.choices("device_id", "create_request"))
         record = self.admin.get("requests",first_id)
         self.assertEqual((record["created_by"],record["status"],record["priority"],record["due_at"]),
                          (first.user["id"],"new",None,None))

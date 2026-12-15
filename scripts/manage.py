@@ -1,13 +1,11 @@
 import argparse
 import hashlib
 import os
-import secrets
 
 import psycopg
 from psycopg import sql
 from app.config import ROOT, database_config
-from app.services.database import new_password_hash
-from db.seeds.demo import seed
+from db.seeds.demo import add_employee, create_staff, populate
 
 DATABASES = ("netinfra_dev", "netinfra_test", "netinfra_demo")
 
@@ -52,15 +50,18 @@ def prepare(database):
             conn.execute(source)
             conn.execute("INSERT INTO meta.migrations VALUES (%s,%s)", (path.name, digest))
         conn.execute("CREATE TABLE IF NOT EXISTS meta.seed_versions(name text PRIMARY KEY)")
-        if not conn.execute("SELECT 1 FROM meta.seed_versions WHERE name='demo-v1'").fetchone():
-            seed(conn)
-            conn.execute("INSERT INTO meta.seed_versions VALUES ('demo-v1')")
-        if database in ("netinfra_demo","netinfra_test") and not conn.execute(
-                "SELECT 1 FROM meta.seed_versions WHERE name='demo-employee-v1'").fetchone():
+        versions = {row[0] for row in conn.execute("SELECT name FROM meta.seed_versions")}
+        fresh = versions.isdisjoint({"demo-v1", "demo-v2"})
+        demo_profiles = database in ("netinfra_demo", "netinfra_test")
+        if fresh:
+            create_staff(conn)
+        if demo_profiles and "demo-employee-v1" not in versions:
             if not conn.execute("SELECT 1 FROM core.app_users WHERE lower(btrim(username))='demo_employee'").fetchone():
-                conn.execute("SELECT api.register_employee(%s,%s,%s)",("demo_employee","Демонстрационный сотрудник",
-                             new_password_hash(secrets.token_urlsafe(32))))
+                add_employee(conn, "demo_employee", "Мария Лебедева")
             conn.execute("INSERT INTO meta.seed_versions VALUES ('demo-employee-v1')")
+        if fresh:
+            populate(conn, demo_profiles)
+            conn.execute("INSERT INTO meta.seed_versions VALUES ('demo-v2')")
         print(database, conn.execute("SHOW server_version").fetchone()[0])
 
 

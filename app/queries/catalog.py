@@ -12,7 +12,7 @@ class Screen:
 
 
 SCREENS = {
-    "devices": Screen("Оборудование", "v_device_inventory", "inventory_number name model location lifecycle_status technical_condition", "register_device", "update_device move_device set_device_condition set_device_lifecycle retire_device", "inventory_number name model location device_type"),
+    "devices": Screen("Оборудование", "v_device_inventory", "inventory_number name model location lifecycle_status technical_condition", "register_device", "update_device move_device set_device_condition set_device_lifecycle retire_device", "inventory_number name manufacturer model serial_number location device_type"),
     "interfaces": Screen("Интерфейсы", "v_interfaces", "port_name kind connector_type speed_mbps is_free is_archived", "add_interface", "update_interface archive_interface", "port_name"),
     "connections": Screen("Соединения", "v_active_connections", "endpoint_a endpoint_b medium label", "connect_ports", "disconnect_link", "endpoint_a endpoint_b label"),
     "subnets": Screen("Подсети", "v_subnets", "name network purpose is_active", "create_subnet", "update_subnet deactivate_subnet", "name"),
@@ -236,7 +236,7 @@ ENUMS = {"lifecycle_status":"in_service stock maintenance", "technical_condition
          "role_code":"employee engineer observer admin", "is_active":"true false"}
 
 LOOKUPS = {
-    "device_id": ("v_device_inventory","inventory_number || ' · ' || name","lifecycle_status<>'retired'"),
+    "device_id": ("v_device_choices","inventory_number || ' · ' || name","true"),
     "location_id": ("v_locations","path","is_active"), "parent_id": ("v_locations","path","depth<3 AND is_active"),
     "model_id": ("v_models","manufacturer || ' · ' || name",
                  "is_active AND manufacturer_id IN (SELECT id FROM report.v_manufacturers WHERE is_active)"
